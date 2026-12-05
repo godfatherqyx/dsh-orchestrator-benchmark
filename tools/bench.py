@@ -27,19 +27,22 @@ from benchlib.common import (BenchError, all_task_ids, load_json, load_suite_con
 def cmd_list(_args):
     for tid in all_task_ids():
         task, _ = load_task(tid)
-        print(f"{tid:40s} {task['category']}  {task['language']:10s} {task['title']}")
+        tag = "ext" if task.get("track") == "extension" else "core"
+        print(f"[{tag:4s}] {tid:40s} {task['category']:4s} {task['language']:10s} {task['title']}")
 
 
 def cmd_prepare(args):
     from benchlib.workspace import prepare
-    ids = all_task_ids() if args.task == "all" else [args.task]
+    track = None if args.track == "all" else args.track
+    ids = all_task_ids(track=track) if args.task == "all" else [args.task]
     for tid in ids:
         prepare(tid, install=not args.no_install, force=args.force)
 
 
 def cmd_calibrate(args):
     from benchlib.calibrate import calibrate
-    ids = all_task_ids() if args.task == "all" else [args.task]
+    track = None if args.track == "all" else args.track
+    ids = all_task_ids(track=track) if args.task == "all" else [args.task]
     bad = []
     for tid in ids:
         res = calibrate(tid, repeats=args.repeats, keep=args.keep)
@@ -129,6 +132,7 @@ def cmd_run(args):
         args.task,
         args.arm,
         args.run,
+        track=args.track,
         profile=args.profile,
         providers_patch=Path(args.providers_patch).expanduser() if args.providers_patch else None,
         permission_mode=args.permission_mode,
@@ -143,11 +147,13 @@ def main(argv=None):
     sub.add_parser("list", help="list tasks").set_defaults(func=cmd_list)
     s = sub.add_parser("prepare", help="build the golden workspace of a task (or 'all')")
     s.add_argument("task")
+    s.add_argument("--track", default="all", choices=["all", "core", "extension"])
     s.add_argument("--no-install", action="store_true", help="skip dependency installation")
     s.add_argument("--force", action="store_true", help="rebuild an existing golden workspace")
     s.set_defaults(func=cmd_prepare)
     s = sub.add_parser("calibrate", help="validate a task and freeze its F2P/P2P lists (or 'all')")
     s.add_argument("task")
+    s.add_argument("--track", default="all", choices=["all", "core", "extension"])
     s.add_argument("--repeats", type=int, default=2)
     s.add_argument("--keep", action="store_true", help="keep the reference workspace for inspection")
     s.set_defaults(func=cmd_calibrate)
@@ -186,6 +192,7 @@ def main(argv=None):
     s.set_defaults(func=cmd_rubric)
     s = sub.add_parser("run", help="run task(s) via headless DSH CLI with isolated plugin storage")
     s.add_argument("task", help="task id/prefix or 'all'")
+    s.add_argument("--track", default="all", choices=["all", "core", "extension"])
     s.add_argument("--arm", default="all", choices=["A", "B", "C", "all"])
     s.add_argument("--run", type=int, default=None, help="run index (default: 1..runsPerCell)")
     s.add_argument("--profile", default="headless")

@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .common import BenchError, load_json, load_suite_config, log, now_iso, write_json
+from .common import BenchError, load_json, load_suite_config, load_task, log, now_iso, write_json
 from .cost import load_pricing, price_steps, resolve_rate, step_cost
 from .usage import read_store, select_sessions
 
@@ -209,11 +209,18 @@ def collect(cell: Path, pricing_path: Path | None = None) -> dict:
     # A run stopped by the budget cap or the clock is verified as it was left: it passes
     # only if the work was already complete. The outcome field records why it stopped.
     arm = meta["arm"]
+    task_meta, _ = load_task(meta["task"])
+    track = task_meta.get("track", "core")
+    max_billed_input = max(
+        (int(s.get("billedInput") or ((s.get("uncachedInput") or 0) + (s.get("cacheRead") or 0) + (s.get("cacheWrite") or 0))) for s in steps),
+        default=0,
+    )
     frontier_steps, plugin_cf = _compute_frontier_and_counterfactual(steps, pricing, config, arm, cost["usd"])
     cost["frontierSteps"] = frontier_steps
+    cost["maxBilledInput"] = max_billed_input
     orch = _orchestration_stats(cell, root_ids, steps, sessions) if config["arms"][arm].get("orchestrated") else None
     record = {
-        "task": meta["task"], "arm": arm, "run": meta["run"], "collectedAt": now_iso(),
+        "task": meta["task"], "track": track, "arm": arm, "run": meta["run"], "collectedAt": now_iso(),
         "outcome": outcome, "pass": passed,
         "wallSeconds": meta.get("wallSeconds"),
         "cost": cost, "pricingSha256": pricing_sha,

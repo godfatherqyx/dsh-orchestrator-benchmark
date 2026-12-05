@@ -344,6 +344,30 @@ class PromotionMetricsAndDriverTests(unittest.TestCase):
         with self.assertRaises(BenchError):
             build_arm_patch_yaml("C", bad_cfg, self.tmp / "ps-bad")
 
+    def test_track_filtering_and_context_pack_assembly(self):
+        from benchlib.common import all_task_ids
+        from benchlib.driver import assemble_turn_prompt
+        core = all_task_ids(track="core")
+        ext = all_task_ids(track="extension")
+        self.assertEqual(len(core), 10)
+        self.assertEqual(ext, ["E01-ky-multiturn-before-retry", "E02-click-high-context-maintenance"])
+
+        tdir = self.tmp / "task"
+        ws = self.tmp / "ws"
+        (tdir / "prompts").mkdir(parents=True)
+        (ws / "src" / "click").mkdir(parents=True)
+        (tdir / "prompts" / "turn-1.md").write_text("Summarize this repo.")
+        (ws / "src" / "click" / "a.py").write_text("print('a')\n" * 100)
+        (ws / "src" / "click" / "b.py").write_text("print('b')\n" * 100)
+        assembled = assemble_turn_prompt(tdir, ws, {
+            "id": 1,
+            "prompt": "prompts/turn-1.md",
+            "contextPack": {"globs": ["src/click/*.py"], "targetBytes": 900},
+        })
+        self.assertIn("Summarize this repo.", assembled)
+        self.assertIn("--- File: src/click/a.py ---", assembled)
+        self.assertLessEqual(len(assembled.encode("utf-8")), 1100)
+
 
 if __name__ == "__main__":
     unittest.main()

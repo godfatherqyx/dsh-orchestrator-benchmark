@@ -74,8 +74,19 @@ def load_task(task_id: str) -> tuple[dict, Path]:
     return task, tdir
 
 
-def all_task_ids() -> list[str]:
-    return sorted(p.name for p in TASKS_DIR.iterdir() if (p / "task.json").is_file())
+def all_task_ids(track: str | None = None) -> list[str]:
+    ids = sorted(
+        (p.name for p in TASKS_DIR.iterdir() if (p / "task.json").is_file()),
+        key=lambda name: (0 if name.startswith("T") else 1, name),
+    )
+    if track in ("core", "extension"):
+        filtered = []
+        for tid in ids:
+            t = load_json(TASKS_DIR / tid / "task.json")
+            if t.get("track", "core") == track:
+                filtered.append(tid)
+        return filtered
+    return ids
 
 
 def _ensure_python3_path(full_env: dict) -> None:

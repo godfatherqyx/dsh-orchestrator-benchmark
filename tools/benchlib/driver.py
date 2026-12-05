@@ -19,7 +19,18 @@ import time
 from pathlib import Path
 
 from .collect import collect
-from .common import BenchError, all_task_ids, load_suite_config, load_task, log, now_iso, write_json, load_json
+from .common import (
+    IGNORED_DIRS,
+    BenchError,
+    all_task_ids,
+    golden_dir,
+    load_json,
+    load_suite_config,
+    load_task,
+    log,
+    now_iso,
+    write_json,
+)
 from .cost import load_pricing
 from .usage import meter
 from .verify import verify
@@ -162,6 +173,60 @@ def build_arm_patch_yaml(arm: str, config: dict, storage_dir: Path, *, allow_pla
     return "\n".join(lines) + "\n"
 
 
+def get_task_turns(task: dict, tdir: Path) -> list[dict]:
+    """Return ordered list of turn specs (`[{'id': 1, 'prompt': 'prompt.md'}]`)."""
+    turns = task.get("turns")
+    if isinstance(turns, list) and turns:
+        return [dict(t) for t in turns]
+    return [{"id": 1, "prompt": "prompt.md"}]
+
+
+def assemble_turn_prompt(tdir: Path, workspace: Path | None, turn_spec: dict) -> str:
+    """Read turn prompt and deterministically append `contextPack` files if configured."""
+    base = (tdir / turn_spec["prompt"]).read_text(encoding="utf-8")
+    pack = turn_spec.get("contextPack")
+    if not pack or workspace is None or not workspace.is_dir():
+        return base
+    globs = pack.get("globs") or []
+    target_bytes = int(pack.get("targetBytes") or 0)
+    seen: set[str] = set()
+    rel_paths: list[str] = []
+    for pat in globs:
+        for p in sorted(workspace.glob(pat)):
+            if not p.is_file() or p.is_symlink():
+                continue
+            rel = p.relative_to(workspace).as_posix()
+            if any(part in IGNORED_DIRS for part in rel.split("/")):
+                continue
+            if rel not in seen:
+                seen.add(rel)
+                rel_paths.append(rel)
+    chunks = [base.rstrip(), "\n\n## Embedded Repository Context Snapshot\n"]
+    used = sum(len(c.encode("utf-8")) for c in chunks)
+    for rel in rel_paths:
+        if target_bytes > 0 and used >= target_bytes:
+            break
+        txt = (workspace / rel).read_text(encoding="utf-8", errors="replace")
+        header = f"\n--- File: {rel} ---\n"
+        block = header + txt
+        b_len = len(block.encode("utf-8"))
+        if target_bytes > 0 and used + b_len > target_bytes:
+            remain = max(0, target_bytes - used - len(header.encode("utf-8")))
+            if remain < 200:
+                break
+            cut = txt.encode("utf-8")[:remain].decode("utf-8", errors="ignore")
+            nl = cut.rfind("\n")
+            if nl > 0:
+                cut = cut[:nl + 1]
+            block = header + cut + "\n[... truncated to targetBytes ...]\n"
+            chunks.append(block)
+            used += len(block.encode("utf-8"))
+            break
+        chunks.append(block)
+        used += b_len
+    return "".join(chunks)
+
+
 def _extract_session_ids_from_ndjson(ndjson_path: Path) -> list[str]:
     if not ndjson_path.is_file():
         return []
@@ -174,13 +239,17 @@ def _extract_session_ids_from_ndjson(ndjson_path: Path) -> list[str]:
             obj = json.loads(raw)
         except json.JSONDecodeError:
             continue
+        if obj.get("type") in ("session", "final") and isinstance(obj.get("sessionId"), str) and obj.get("sessionId"):
+            sid = obj["sessionId"]
+            if sid not in sids:
+                sids.append(sid)
+            continue
         sid = (
             obj.get("sessionId")
             or (obj.get("session") or {}).get("id")
             or (obj.get("data") or {}).get("sessionId")
         )
         if isinstance(sid, str) and sid and sid not in sids:
-            # Ignore child subagents if parentSessionId is explicitly present
             parent = (obj.get("session") or {}).get("header", {}).get("parentSessionId")
             if not parent:
                 sids.append(sid)
@@ -200,14 +269,19 @@ def run_cell(
     """Execute one (task, arm, run) cell end-to-end via headless DSH CLI."""
     config = load_suite_config()
     task, tdir = load_task(task_id)
-    prompt_text = (tdir / "prompt.md").read_text(encoding="utf-8")
+    turns = get_task_turns(task, tdir)
 
     if dry_run:
         preview_storage = Path(f"/tmp/dry-run-{task['id']}-{arm}-run-{run_idx}/plugin-storage")
         patch_yaml = build_arm_patch_yaml(arm, config, preview_storage, allow_placeholder=True)
-        log(f"[dry-run] {task['id']} arm={arm} run={run_idx} profile={profile} permission={permission_mode}")
+        gdir = golden_dir(task["id"], config)
+        turn_sizes = [
+            (t.get("id", idx + 1), len(assemble_turn_prompt(tdir, gdir if gdir.is_dir() else None, t).encode("utf-8")))
+            for idx, t in enumerate(turns)
+        ]
+        log(f"[dry-run] {task['id']} arm={arm} run={run_idx} turns={turn_sizes} profile={profile} permission={permission_mode}")
         print(patch_yaml)
-        return {"dryRun": True, "task": task["id"], "arm": arm, "run": run_idx, "patchYaml": patch_yaml}
+        return {"dryRun": True, "task": task["id"], "arm": arm, "run": run_idx, "turns": turn_sizes, "patchYaml": patch_yaml}
 
     cell = reset_run(task["id"], arm, run_idx)
     storage_dir = cell / "plugin-storage"
@@ -219,10 +293,10 @@ def run_cell(
     env = build_dsh_env()
     env.update(extra_env)
 
-    argv = list(prefix) + ["--profile", profile]
+    base_argv = list(prefix) + ["--profile", profile]
     if providers_patch and providers_patch.is_file():
-        argv += ["--patch", str(providers_patch)]
-    argv += ["--patch", str(patch_file), "--json", "--permission-mode", permission_mode, "-"]
+        base_argv += ["--patch", str(providers_patch)]
+    base_argv += ["--patch", str(patch_file), "--json", "--permission-mode", permission_mode]
 
     pricing, pricing_sha = load_pricing()
     meta = load_json(cell / "meta.json")
@@ -233,6 +307,7 @@ def run_cell(
         "budgetCapUsd": config["budget"]["perTaskUsd"],
         "timeoutMinutes": config["timeouts"]["perTaskMinutes"],
         "models": config["arms"][arm].get("models"),
+        "turnsTotal": len(turns),
     })
     write_json(cell / "meta.json", meta)
 
@@ -256,66 +331,90 @@ def run_cell(
 
     transcript_dir = cell / "transcript"
     transcript_dir.mkdir(parents=True, exist_ok=True)
-    ndjson_path = transcript_dir / "dsh-events.ndjson"
 
     t0 = time.monotonic()
     outcome = "completed"
-    proc = subprocess.Popen(
-        argv,
-        cwd=str(cell / "workspace"),
-        env=env,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-    )
-    assert proc.stdin is not None
-    proc.stdin.write(prompt_text)
-    proc.stdin.close()
-
-    def _drain_stdout():
-        assert proc.stdout is not None
-        with open(ndjson_path, "w", encoding="utf-8") as fh:
-            for line in proc.stdout:
-                fh.write(line)
-                fh.flush()
-
-    drain_thread = threading.Thread(target=_drain_stdout, daemon=True)
-    drain_thread.start()
+    session_id: str | None = None
+    turns_completed = 0
+    turn_wall_seconds: list[float] = []
+    last_exit_code = 0
 
     try:
-        while proc.poll() is None:
-            if not meter_thread.is_alive() and meter_result["code"] in (3, 4):
-                outcome = "budget_exceeded" if meter_result["code"] == 3 else "timeout"
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+        for idx, turn_spec in enumerate(turns):
+            prompt_text = assemble_turn_prompt(tdir, cell / "workspace", turn_spec)
+            turn_argv = list(base_argv)
+            if session_id:
+                turn_argv += ["--session-id", session_id]
+            turn_argv.append("-")
+            ndjson_path = transcript_dir / (
+                "dsh-events.ndjson" if len(turns) == 1 else f"turn-{turn_spec.get('id', idx + 1)}-events.ndjson"
+            )
+            turn_t0 = time.monotonic()
+            proc = subprocess.Popen(
+                turn_argv,
+                cwd=str(cell / "workspace"),
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+            assert proc.stdin is not None
+            proc.stdin.write(prompt_text)
+            proc.stdin.close()
+
+            def _drain_stdout(p=proc, out_p=ndjson_path):
+                assert p.stdout is not None
+                with open(out_p, "w", encoding="utf-8") as fh:
+                    for line in p.stdout:
+                        fh.write(line)
+                        fh.flush()
+
+            drain_thread = threading.Thread(target=_drain_stdout, daemon=True)
+            drain_thread.start()
+
+            while proc.poll() is None:
+                if not meter_thread.is_alive() and meter_result["code"] in (3, 4):
+                    outcome = "budget_exceeded" if meter_result["code"] == 3 else "timeout"
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                    break
+                time.sleep(0.5)
+
+            drain_thread.join(timeout=5)
+            turn_wall_seconds.append(round(time.monotonic() - turn_t0, 1))
+            last_exit_code = proc.returncode or 0
+            if outcome != "completed":
                 break
-            time.sleep(0.5)
+            turns_completed += 1
+            if last_exit_code != 0:
+                log(f"warning: DSH exited with code {last_exit_code} for {task['id']} {arm} run-{run_idx} turn-{idx + 1}")
+            if not session_id:
+                sids = _extract_session_ids_from_ndjson(ndjson_path)
+                if sids:
+                    session_id = sids[0]
     finally:
         stop_file.write_text(now_iso() + "\n", encoding="utf-8")
-        drain_thread.join(timeout=5)
         meter_thread.join(timeout=5)
 
     wall_seconds = round(time.monotonic() - t0, 1)
-    if outcome == "completed" and proc.returncode != 0:
-        log(f"warning: DSH exited with code {proc.returncode} for {task['id']} {arm} run-{run_idx}")
-
-    root_ids = _extract_session_ids_from_ndjson(ndjson_path)
     meta = load_json(cell / "meta.json")
     meta.update({
         "status": "finished",
         "outcome": outcome,
         "finishedAt": now_iso(),
         "wallSeconds": wall_seconds,
-        "exitCode": proc.returncode,
+        "turnsCompleted": turns_completed,
+        "turnWallSeconds": turn_wall_seconds,
+        "exitCode": last_exit_code,
     })
-    if root_ids:
-        meta["rootSessionIds"] = root_ids
+    if session_id:
+        meta["rootSessionIds"] = [session_id]
     write_json(cell / "meta.json", meta)
 
     verify(task["id"], cell / "workspace", cell / "verify")
@@ -327,6 +426,7 @@ def run_campaign(
     arm_arg: str,
     run_idx: int | None,
     *,
+    track: str = "all",
     profile: str = "headless",
     providers_patch: Path | None = None,
     permission_mode: str = "workspace-write",
@@ -334,7 +434,7 @@ def run_campaign(
     seed: int = 42,
 ) -> list[dict]:
     config = load_suite_config()
-    tasks = all_task_ids() if task_arg == "all" else [load_task(task_arg)[0]["id"]]
+    tasks = all_task_ids(track=None if track == "all" else track) if task_arg == "all" else [load_task(task_arg)[0]["id"]]
     arms = list(config["arms"]) if arm_arg == "all" else [arm_arg]
     runs = [run_idx] if run_idx is not None else list(range(1, int(config["runsPerCell"]) + 1))
 

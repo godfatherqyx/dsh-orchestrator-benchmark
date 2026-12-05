@@ -46,6 +46,17 @@ Every task folder has `task.json` (snapshot, setup, suites, checks), `prompt.md`
 
 Tasks were chosen for realism and for the brief's coverage requirements, never for how likely Arm C is to win. The expected savings in each DESIGN.md are hypotheses to test. Several tasks (T04, T07, T08, T09, T10) are expected to show small, zero or negative savings.
 
+### Extension track (Multi-turn & High-Context, reported separately)
+
+Kept separate from the 10-task core summary so the core table stays apples-to-apples against the brief:
+
+| ID | Category | Repo (language) | Setup | Expected form |
+|---|---|---|---|---|
+| E01 | E1 multi-turn | ky (TypeScript) | `T02` split into 3 sequential user turns in one session (`--session-id`) | inline |
+| E02 | E2 high-context | click (Python) | Turn 1 seeds ~420KB repo `contextPack` (>=100K tokens); Turn 2 runs `T06` fix | isolated (`high_context`) |
+
+Automated runner: `python3 tools/bench.py run <task|all> [--track core|extension|all] --arm <A|B|C|all> [--run N] [--dry-run]`.
+
 ## How the brief's constraints are met
 
 | Requirement | Where |

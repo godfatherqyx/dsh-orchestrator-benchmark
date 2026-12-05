@@ -1,0 +1,59 @@
+{
+  "id": "E02-click-high-context-maintenance",
+  "track": "extension",
+  "title": "click: high-context (>=100K) maintenance bug fix (styled 'Usage:' wrap)",
+  "category": "E2",
+  "categoryName": "High-context (>=100K) maintenance turn",
+  "language": "python",
+  "repo": {
+    "name": "click",
+    "url": "https://github.com/pallets/click.git",
+    "snapshot": "fc6c7c47edd6110b6bd5a1a5297b2035214b0cd1",
+    "snapshotDate": "2026-05-08",
+    "license": "BSD-3-Clause"
+  },
+  "upstream": {
+    "commit": "d946074a8fd4bd743dcde12e08e1561f062a2a68",
+    "date": "2026-05-12",
+    "title": "Rewrite `_wrap_chunks` in `TextWrapper` to be ANSI-aware (PR #3420)",
+    "url": "https://github.com/pallets/click/commit/d946074a8fd4bd743dcde12e08e1561f062a2a68"
+  },
+  "setup": {
+    "image": "python",
+    "prePatch": "setup/pre.patch",
+    "install": [
+      "python3 -m venv .venv",
+      ".venv/bin/pip install --quiet --disable-pip-version-check pytest==9.0.2 flit_core==3.12.0",
+      ".venv/bin/pip install --quiet --disable-pip-version-check --no-deps --no-build-isolation -e ."
+    ],
+    "env": {"PYTHONPATH": "src"},
+    "gitIgnore": [".venv/", "__pycache__/", ".pytest_cache/"]
+  },
+  "protectedPaths": ["tests"],
+  "hiddenPatch": null,
+  "referencePatch": "reference/solution.patch",
+  "turns": [
+    {
+      "id": 1,
+      "prompt": "prompts/turn-1.md",
+      "contextPack": {
+        "globs": ["src/click/*.py", "docs/*.md"],
+        "targetBytes": 420000
+      }
+    },
+    {
+      "id": 2,
+      "prompt": "prompts/turn-2.md"
+    }
+  ],
+  "suites": [
+    {"id": "pytest", "kind": "junit", "cmd": ".venv/bin/python -m pytest -p no:cacheprovider -q -m 'not stress' --junitxml=\"$RESULT_FILE\" tests"}
+  ],
+  "checks": [],
+  "acceptance": "The new failing tests in tests/test_formatting.py pass and no other test breaks, under a >=100K-token prior session context.",
+  "expected": {
+    "orchestrationMode": "isolated (auto high_context >=100K)",
+    "difficulty": "hard (high-context maintenance)",
+    "filesTouchedByReference": 3
+  }
+}
