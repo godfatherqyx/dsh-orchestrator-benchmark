@@ -1,0 +1,42 @@
+{
+  "id": "T02-ky-before-retry-options",
+  "title": "ky: let a beforeRetry hook change per-attempt options",
+  "category": "4.1",
+  "categoryName": "Multi-file refactoring / new feature",
+  "language": "typescript",
+  "repo": {
+    "name": "ky",
+    "url": "https://github.com/sindresorhus/ky.git",
+    "snapshot": "d9ddb03b444cbb6c10601003ede9269f3885a665",
+    "snapshotDate": "2026-10-09",
+    "license": "MIT"
+  },
+  "upstream": {
+    "commit": "242c32728a4be7eacfa08bca1ae0b209444f83d1",
+    "date": "2026-10-09",
+    "title": "Let a `beforeRetry` hook change per-attempt options (fixes #885)",
+    "url": "https://github.com/sindresorhus/ky/commit/242c32728a4be7eacfa08bca1ae0b209444f83d1"
+  },
+  "setup": {
+    "image": "node",
+    "install": ["npm install --no-audit --no-fund --ignore-scripts"],
+    "lockfile": "setup/package-lock.json",
+    "env": {},
+    "gitIgnore": ["node_modules/", "distribution/", "package-lock.json"]
+  },
+  "protectedPaths": ["test", "test-d"],
+  "hiddenPatch": "hidden/tests.patch",
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {"id": "ava", "kind": "tap", "cmd": "npx ava --tap $(grep -L -e playwright -e with-page test/*.ts)"},
+    {"id": "type-tests", "kind": "exit", "cmd": "npx tsc --project tsconfig.dist.json && npx tsc --project tsconfig.test.json"},
+    {"id": "build", "kind": "exit", "cmd": "npx tsc --project tsconfig.dist.json --noEmit"}
+  ],
+  "checks": [],
+  "acceptance": "Every calibrated fail-to-pass test passes (test/retry-options.ts and the new type tests in test-d/hooks.ts) and no calibrated pass-to-pass test fails (all other ava tests except the Playwright browser tests, the type tests and the library build).",
+  "expected": {
+    "orchestrationMode": "inline",
+    "difficulty": "medium",
+    "filesTouchedByReference": 6
+  }
+}

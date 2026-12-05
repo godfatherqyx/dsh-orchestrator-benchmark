@@ -1,0 +1,146 @@
+diff --git a/Readme.md b/Readme.md
+index 91c1d27612d827cf1864944b3e67f3a1b3e9dce7..6cf55910f576e293a919342bdb2b85cac4a625f7 100644
+--- a/Readme.md
++++ b/Readme.md
+@@ -959,8 +959,6 @@ program.parse(['--port', '80'], { from: 'user' }); // just user supplied argumen
+ 
+ Use parseAsync instead of parse if any of your action handlers are async.
+ 
+-If you want to parse multiple times, create a new program each time. Calling parse does not clear out any previous state.
+-
+ ### Parsing Configuration
+ 
+ If the default parsing does not suit your needs, there are some behaviours to support other usage patterns.
+diff --git a/lib/command.js b/lib/command.js
+index e27d2e53f5ed1af592973bb1e8643c1a97a94382..858e13e29c6da5b0f8cd7dd166e4977aab7d1c13 100644
+--- a/lib/command.js
++++ b/lib/command.js
+@@ -55,6 +55,7 @@ class Command extends EventEmitter {
+     /** @type {(boolean | string)} */
+     this._showHelpAfterError = false;
+     this._showSuggestionAfterError = true;
++    this._savedState = null; // used in save/restoreStateBeforeParse
+ 
+     // see configureOutput() for docs
+     this._outputConfiguration = {
+@@ -1069,6 +1070,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
+    */
+ 
+   parse(argv, parseOptions) {
++    this._prepareForParse();
+     const userArgs = this._prepareUserArgs(argv, parseOptions);
+     this._parseCommand([], userArgs);
+ 
+@@ -1097,12 +1099,62 @@ Expecting one of '${allowedValues.join("', '")}'`);
+    */
+ 
+   async parseAsync(argv, parseOptions) {
++    this._prepareForParse();
+     const userArgs = this._prepareUserArgs(argv, parseOptions);
+     await this._parseCommand([], userArgs);
+ 
+     return this;
+   }
+ 
++  _prepareForParse() {
++    if (this._savedState === null) {
++      this.saveStateBeforeParse();
++    } else {
++      this.restoreStateBeforeParse();
++    }
++  }
++
++  /**
++   * Called the first time parse is called to save state and allow a restore before subsequent calls to parse.
++   * Not usually called directly, but available for subclasses to save their custom state.
++   *
++   * This is called in a lazy way. Only commands used in parsing chain will have state saved.
++   */
++  saveStateBeforeParse() {
++    this._savedState = {
++      // name is stable if supplied by author, but may be unspecified for root command and deduced during parsing
++      _name: this._name,
++      // option values before parse have default values (including false for negated options)
++      // shallow clones
++      _optionValues: { ...this._optionValues },
++      _optionValueSources: { ...this._optionValueSources },
++    };
++  }
++
++  /**
++   * Restore state before parse for calls after the first.
++   * Not usually called directly, but available for subclasses to save their custom state.
++   *
++   * This is called in a lazy way. Only commands used in parsing chain will have state restored.
++   */
++  restoreStateBeforeParse() {
++    if (this._storeOptionsAsProperties)
++      throw new Error(`Can not call parse again when storeOptionsAsProperties is true.
++- either make a new Command for each call to parse, or stop storing options as properties`);
++
++    // clear state from _prepareUserArgs
++    this._name = this._savedState._name;
++    this._scriptPath = null;
++    this.rawArgs = [];
++    // clear state from setOptionValueWithSource
++    this._optionValues = { ...this._savedState._optionValues };
++    this._optionValueSources = { ...this._savedState._optionValueSources };
++    // clear state from _parseCommand
++    this.args = [];
++    // clear state from _processArguments
++    this.processedArgs = [];
++  }
++
+   /**
+    * Throw if expected executable is missing. Add lots of help for author.
+    *
+@@ -1283,6 +1335,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
+     const subCommand = this._findCommand(commandName);
+     if (!subCommand) this.help({ error: true });
+ 
++    subCommand._prepareForParse();
+     let promiseChain;
+     promiseChain = this._chainOrCallSubCommandHook(
+       promiseChain,
+@@ -1660,6 +1713,8 @@ Expecting one of '${allowedValues.join("', '")}'`);
+    * Parse options from `argv` removing known options,
+    * and return argv split into operands and unknown arguments.
+    *
++   * Side effects: modifies command by storing options. Does not reset state if called again.
++   *
+    * Examples:
+    *
+    *     argv => operands, unknown
+diff --git a/typings/index.d.ts b/typings/index.d.ts
+index 25518b1510c96ed831daad04c8c4996a6c874738..b31fad7c5cd1930a48527801a7e657f890563b4f 100644
+--- a/typings/index.d.ts
++++ b/typings/index.d.ts
+@@ -821,10 +821,28 @@ export class Command {
+     parseOptions?: ParseOptions,
+   ): Promise<this>;
+ 
++  /**
++   * Called the first time parse is called to save state and allow a restore before subsequent calls to parse.
++   * Not usually called directly, but available for subclasses to save their custom state.
++   *
++   * This is called in a lazy way. Only commands used in parsing chain will have state saved.
++   */
++  saveStateBeforeParse(): void;
++
++  /**
++   * Restore state before parse for calls after the first.
++   * Not usually called directly, but available for subclasses to save their custom state.
++   *
++   * This is called in a lazy way. Only commands used in parsing chain will have state restored.
++   */
++  restoreStateBeforeParse(): void;
++
+   /**
+    * Parse options from `argv` removing known options,
+    * and return argv split into operands and unknown arguments.
+    *
++   * Side effects: modifies command by storing options. Does not reset state if called again.
++   *
+    *     argv => operands, unknown
+    *     --known kkk op => [op], []
+    *     op --known kkk => [op], []

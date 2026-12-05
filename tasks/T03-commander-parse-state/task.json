@@ -1,0 +1,43 @@
+{
+  "id": "T03-commander-parse-state",
+  "title": "commander: allow parse() to be called more than once",
+  "category": "4.1",
+  "categoryName": "Multi-file refactoring / new feature",
+  "language": "javascript",
+  "repo": {
+    "name": "commander.js",
+    "url": "https://github.com/tj/commander.js.git",
+    "snapshot": "497c11d83065567a3b2840bc0800d30e6ab4ed33",
+    "snapshotDate": "2024-12-27",
+    "license": "MIT"
+  },
+  "upstream": {
+    "commit": "49423a288b6561190461bf91231a18085e60dad4",
+    "date": "2024-12-27",
+    "title": "Add save/restore state to allow multiple calls to parse (#2299)",
+    "url": "https://github.com/tj/commander.js/commit/49423a288b6561190461bf91231a18085e60dad4"
+  },
+  "setup": {
+    "image": "node",
+    "install": ["npm ci --no-audit --no-fund --ignore-scripts"],
+    "env": {},
+    "gitIgnore": ["node_modules/"]
+  },
+  "protectedPaths": ["tests", "typings/index.test-d.ts"],
+  "hiddenPatch": "hidden/tests.patch",
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {"id": "jest", "kind": "jest", "cmd": "npx jest --json --outputFile=\"$RESULT_FILE\""},
+    {"id": "tsd", "kind": "exit", "cmd": "npx tsd"},
+    {"id": "typecheck-js", "kind": "exit", "cmd": "npx tsc -p tsconfig.js.json"},
+    {"id": "typecheck-ts", "kind": "exit", "cmd": "npx tsc -p tsconfig.ts.json"}
+  ],
+  "checks": [],
+  "acceptance": "Every calibrated fail-to-pass test passes (the new '.parse() called multiple times' jest tests and the tsd typings test) and no calibrated pass-to-pass test fails (the rest of the jest suite and the JS/TS type checks).",
+  "expected": {
+    "orchestrationMode": "inline",
+    "difficulty": "medium",
+    "filesTouchedByReference": 3
+  },
+  "notes": "Upstream change is from December 2024; see DESIGN.md (contamination)."
+}

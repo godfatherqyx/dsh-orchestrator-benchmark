@@ -1,0 +1,168 @@
+diff --git a/tests/test_basic.py b/tests/test_basic.py
+index a18574fc48de7c670b0b0e87d06f34951b920194..1a98d9c24e83b45c8618e24f2727557ea0ae6179 100644
+--- a/tests/test_basic.py
++++ b/tests/test_basic.py
+@@ -555,7 +555,7 @@ def test_choice_argument(runner):
+ 
+ 
+ def test_choice_argument_enum(runner):
+-    class MyEnum(str, enum.Enum):
++    class MyEnum(enum.StrEnum):
+         FOO = "foo-value"
+         BAR = "bar-value"
+         BAZ = "baz-value"
+diff --git a/tests/test_options.py b/tests/test_options.py
+index 1d7f7150db8abf623a76cb929bddcf5977896c02..bc3cea3a4a1e84c4012fad21e7ffae72fa1352c1 100644
+--- a/tests/test_options.py
++++ b/tests/test_options.py
+@@ -8,9 +8,6 @@ import warnings
+ from contextlib import nullcontext
+ from typing import Literal
+ 
+-if sys.version_info < (3, 11):
+-    enum.StrEnum = enum.Enum  # type: ignore[assignment]
+-
+ import pytest
+ 
+ import click
+diff --git a/tests/typing/typing_aliased_group.py b/tests/typing/typing_aliased_group.py
+index 404870bbe5a826194aee107976788c74cc0c4d88..0e2e2811568c8a5c6cc3ca2a3dc6b101bd71ab6c 100644
+--- a/tests/typing/typing_aliased_group.py
++++ b/tests/typing/typing_aliased_group.py
+@@ -2,7 +2,7 @@
+ 
+ from __future__ import annotations
+ 
+-from typing_extensions import assert_type
++from typing import assert_type
+ 
+ import click
+ 
+diff --git a/tests/typing/typing_confirmation_option.py b/tests/typing/typing_confirmation_option.py
+index 920df25623012aa9723f3df3e5658846cc4813ea..2c53bdcc6fb0e69bb2cd803c136b16896d4662e1 100644
+--- a/tests/typing/typing_confirmation_option.py
++++ b/tests/typing/typing_confirmation_option.py
+@@ -1,6 +1,6 @@
+ """From https://click.palletsprojects.com/en/stable/options/#yes-parameters"""
+ 
+-from typing_extensions import assert_type
++from typing import assert_type
+ 
+ import click
+ 
+diff --git a/tests/typing/typing_edit.py b/tests/typing/typing_edit.py
+index 848ba94cbe144be91f50252e77dacedb9755f964..1c1b123114e549e59c141965aba644ae73280a5b 100644
+--- a/tests/typing/typing_edit.py
++++ b/tests/typing/typing_edit.py
+@@ -1,6 +1,5 @@
+ from pathlib import Path
+-
+-from typing_extensions import assert_type
++from typing import assert_type
+ 
+ import click
+ 
+diff --git a/tests/typing/typing_group_kw_options.py b/tests/typing/typing_group_kw_options.py
+index 579132facc51c0d0a9c64597204b83149ff34132..1be1d86360f6b4eac8ad0b1a5045bb71ab3f8e27 100644
+--- a/tests/typing/typing_group_kw_options.py
++++ b/tests/typing/typing_group_kw_options.py
+@@ -1,4 +1,4 @@
+-from typing_extensions import assert_type
++from typing import assert_type
+ 
+ import click
+ 
+diff --git a/tests/typing/typing_help_option.py b/tests/typing/typing_help_option.py
+index 6b822c13147a05f06ccef8b3c0a1c7df2a34cda0..6576da5df567817bdc591979ed6a9023f06866f0 100644
+--- a/tests/typing/typing_help_option.py
++++ b/tests/typing/typing_help_option.py
+@@ -1,4 +1,4 @@
+-from typing_extensions import assert_type
++from typing import assert_type
+ 
+ import click
+ 
+diff --git a/tests/typing/typing_options.py b/tests/typing/typing_options.py
+index a3eca16e5fbcc26fc21a6c93dd83d98abad27331..73045aba61c01a25118ec6f02332d18de8dab220 100644
+--- a/tests/typing/typing_options.py
++++ b/tests/typing/typing_options.py
+@@ -1,6 +1,6 @@
+ """From https://click.palletsprojects.com/en/stable/quickstart/#adding-parameters"""
+ 
+-from typing_extensions import assert_type
++from typing import assert_type
+ 
+ import click
+ 
+diff --git a/tests/typing/typing_password_option.py b/tests/typing/typing_password_option.py
+index 8537e6ff59ec53e94c8adaf5402f46fb646a41c8..bbb30379e3008fca1a15f15a783a17d47aee9e85 100644
+--- a/tests/typing/typing_password_option.py
++++ b/tests/typing/typing_password_option.py
+@@ -1,6 +1,5 @@
+ import codecs
+-
+-from typing_extensions import assert_type
++from typing import assert_type
+ 
+ import click
+ 
+diff --git a/tests/typing/typing_path.py b/tests/typing/typing_path.py
+index f12a5d9b05d342b49d3dcb3790dd4cc035e761c1..5e961908bd8ceb914df01ad1fae567cc85229a6b 100644
+--- a/tests/typing/typing_path.py
++++ b/tests/typing/typing_path.py
+@@ -1,7 +1,6 @@
+ import os
+ import pathlib
+-
+-from typing_extensions import assert_type
++from typing import assert_type
+ 
+ import click
+ 
+diff --git a/tests/typing/typing_progressbar.py b/tests/typing/typing_progressbar.py
+index 98ca1703b6c9194aab0f3926aadf8371cf876f90..b44406f6c511f03672a29b0808e8043959ebef00 100644
+--- a/tests/typing/typing_progressbar.py
++++ b/tests/typing/typing_progressbar.py
+@@ -1,6 +1,6 @@
+ from __future__ import annotations
+ 
+-from typing_extensions import assert_type
++from typing import assert_type
+ 
+ from click import progressbar
+ from click._termui_impl import ProgressBar
+diff --git a/tests/typing/typing_prompt.py b/tests/typing/typing_prompt.py
+index 5150ef9d28a699c39c4b4681f8831a70ecf56645..f5b066783a6d0671792292b8d2093131dd0885af 100644
+--- a/tests/typing/typing_prompt.py
++++ b/tests/typing/typing_prompt.py
+@@ -1,4 +1,4 @@
+-from typing_extensions import assert_type
++from typing import assert_type
+ 
+ import click
+ 
+diff --git a/tests/typing/typing_simple_example.py b/tests/typing/typing_simple_example.py
+index 641937c5dc65f331de508ea7c23b11d99d479a90..7a9a3c6d958cc62a2ff03dbd4c869be9bf33436e 100644
+--- a/tests/typing/typing_simple_example.py
++++ b/tests/typing/typing_simple_example.py
+@@ -1,6 +1,6 @@
+ """The simple example from https://github.com/pallets/click#a-simple-example."""
+ 
+-from typing_extensions import assert_type
++from typing import assert_type
+ 
+ import click
+ 
+diff --git a/tests/typing/typing_version_option.py b/tests/typing/typing_version_option.py
+index c7203ddca3e5926e48ccbd5a1f37eb15a5cb6b01..b1facd4547763783cd88a77a783520923ed3cad2 100644
+--- a/tests/typing/typing_version_option.py
++++ b/tests/typing/typing_version_option.py
+@@ -2,7 +2,7 @@
+ From https://click.palletsprojects.com/en/stable/options/#callbacks-and-eager-options.
+ """
+ 
+-from typing_extensions import assert_type
++from typing import assert_type
+ 
+ import click
+ 

@@ -1,0 +1,349 @@
+"""Self-tests for the benchmark tooling. They use synthetic data only and never run task code.
+
+Run: python3 -m unittest discover -s tools/selftest -v
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+from benchlib import collect as collect_mod  # noqa: E402
+from benchlib.cost import price_steps, step_cost  # noqa: E402
+from benchlib.results_parse import parse_jest, parse_junit, parse_suite, parse_tap  # noqa: E402
+from benchlib.usage import meter, read_store  # noqa: E402
+from benchlib.verify import evaluate  # noqa: E402
+
+
+class ParserTests(unittest.TestCase):
+    def test_junit(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "r.xml"
+            p.write_text("""<testsuites><testsuite>
+<testcase classname="tests.test_a" name="test_ok"/>
+<testcase classname="tests.test_a" name="test_bad[x]"><failure message="boom"/></testcase>
+<testcase classname="tests.test_a" name="test_err"><error/></testcase>
+<testcase classname="tests.test_a" name="test_skip"><skipped/></testcase>
+</testsuite></testsuites>""")
+            r = parse_junit(p)
+        self.assertEqual(r["tests.test_a::test_ok"], "pass")
+        self.assertEqual(r["tests.test_a::test_bad[x]"], "fail")
+        self.assertEqual(r["tests.test_a::test_err"], "fail")
+        self.assertEqual(r["tests.test_a::test_skip"], "skip")
+
+    def test_tap_ava_style(self):
+        text = "TAP version 13\nok 1 - retry › works\nnot ok 2 - retry › breaks\n  ---\n  ...\nok 3 - x › later # SKIP\nok 4 - y › todo # TODO\n1..4\n"
+        r = parse_tap(text)
+        self.assertEqual(r, {"retry › works": "pass", "retry › breaks": "fail", "x › later": "skip", "y › todo": "skip"})
+
+    def test_jest(self):
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d)
+            p = ws / "r.json"
+            p.write_text(json.dumps({"testResults": [
+                {"name": str(ws / "tests" / "a.test.js"), "status": "passed", "assertionResults": [
+                    {"ancestorTitles": ["group"], "title": "one", "status": "passed"},
+                    {"ancestorTitles": [], "title": "two", "status": "failed"}]},
+                {"name": str(ws / "tests" / "b.test.js"), "status": "failed", "assertionResults": []}]}))
+            r = parse_jest(p, ws)
+        self.assertEqual(r["tests/a.test.js::group > one"], "pass")
+        self.assertEqual(r["tests/a.test.js::two"], "fail")
+        self.assertEqual(r["tests/b.test.js::<file>"], "fail")
+
+    def test_no_results_is_a_failure(self):
+        r = parse_suite("tap", "ava", "Error: cannot find module", 1, Path("/nonexistent"))
+        self.assertEqual(list(r.values()), ["fail"])
+
+    def test_exit_kind(self):
+        self.assertEqual(parse_suite("exit", "tsc", "", 0, Path("/x")), {"tsc": "pass"})
+        self.assertEqual(parse_suite("exit", "tsc", "", 2, Path("/x")), {"tsc": "fail"})
+
+
+class CostTests(unittest.TestCase):
+    RATE = {"input": 2.0, "cacheRead": 0.1, "cacheWrite": 2.5, "output": 10.0,
+            "tiers": [{"inputTokensAbove": 272000, "input": 4.0, "cacheRead": 0.2, "cacheWrite": 5.0, "output": 15.0}]}
+
+    def test_base_rate(self):
+        usd, _ = step_cost(self.RATE, {"uncachedInput": 1000, "cacheRead": 9000, "cacheWrite": 0, "output": 500})
+        self.assertAlmostEqual(usd, (1000 * 2 + 9000 * 0.1 + 500 * 10) / 1e6)
+
+    def test_tier_applies_above_threshold(self):
+        usd, _ = step_cost(self.RATE, {"uncachedInput": 100000, "cacheRead": 200000, "cacheWrite": 0, "output": 1000})
+        self.assertAlmostEqual(usd, (100000 * 4 + 200000 * 0.2 + 1000 * 15) / 1e6)
+
+    def test_cache_write_falls_back_to_input(self):
+        usd, _ = step_cost({"input": 1.0, "output": 2.0}, {"uncachedInput": 0, "cacheWrite": 1_000_000, "output": 0})
+        self.assertAlmostEqual(usd, 1.0)
+
+    def test_unpriced_is_reported(self):
+        res = price_steps([{"provider": "p", "model": "m", "output": 5}], {"models": {}}, strict=False)
+        self.assertEqual(res["unpriced"], ["p/m"])
+
+    def test_matches_plugin_formula_example(self):
+        # deepseek-v4.1-flash from the plugin table: input 0.3, cacheRead 0.006, cacheWrite 0.3, output 1.2
+        pricing = json.loads((ROOT / "config" / "pricing.json").read_text())
+        step = {"provider": "", "model": "deepseek-v4.1-flash", "uncachedInput": 2000, "cacheRead": 98000,
+                "cacheWrite": 0, "output": 800, "role": "executor"}
+        res = price_steps([step], pricing)
+        self.assertAlmostEqual(res["usd"], round((2000 * 0.3 + 98000 * 0.006 + 800 * 1.2) / 1e6, 6))
+
+
+def _write_storage(storage: Path, root="S1", worker="W1", with_history=True):
+    storage.mkdir(parents=True, exist_ok=True)
+    steps_root = []
+    ts = 1_000
+    roles = ["planner", "planner", "executor", "executor", "planner", "executor", "planner"]
+    for i, role in enumerate(roles, 1):
+        steps_root.append({"ts": ts + i, "turn": 1, "step": i, "provider": "", "model": "gpt-6.2-sol" if role == "planner" else "deepseek-v4.1-flash",
+                           "role": role, "uncachedInput": 1000, "cacheRead": 10000, "cacheWrite": 0, "billedInput": 11000, "output": 200})
+    telemetry = {"version": 1, "sessions": {root: {"updatedAt": ts + 10, "steps": steps_root[:5]}}}
+    (storage / "telemetry.json").write_text(json.dumps(telemetry))
+    wal = [json.dumps({"sid": root, "entry": s}) for s in steps_root[5:]]
+    wal.append(json.dumps({"sid": worker, "entry": {"ts": ts + 20, "turn": 1, "step": 1, "model": "deepseek-v4.1-flash", "role": "executor",
+                                                     "uncachedInput": 500, "cacheRead": 0, "cacheWrite": 0, "output": 100},
+                           "meta": {"parentSessionId": root, "workerKind": "isolated_worker"}}))
+    wal.append('{"sid": "S1", "entry": {"ts": 9')  # torn last line must be ignored
+    (storage / "telemetry.json.wal.jsonl").write_text("\n".join(wal) + "\n")
+    hist = []
+    if with_history:
+        hist = [{"ts": 2, "type": "handoff"}, {"ts": 3, "type": "isolated_handoff"}, {"ts": 4, "type": "final_review"},
+                {"ts": 5, "type": "handoff"}, {"ts": 6, "type": "handback"}, {"ts": 7, "type": "isolated_resume"},
+                {"ts": 8, "type": "isolated_complete"}, {"ts": 9, "type": "planner_self_execute"}]
+    (storage / "state.json").write_text(json.dumps({"version": 4, "sessions": {root: {"history": hist}}}))
+
+
+class UsageAndCollectTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_read_store_merges_compacted_and_wal(self):
+        _write_storage(self.tmp / "st")
+        entries, sessions = read_store(self.tmp / "st")
+        self.assertEqual(len(entries), 8)  # 5 compacted + 2 WAL root + 1 worker; torn line ignored
+        self.assertEqual(sessions["W1"]["parentSessionId"], "S1")
+
+    def test_meter_records_and_stops(self):
+        _write_storage(self.tmp / "st")
+        cell = self.tmp / "cell"
+        cell.mkdir()
+        (cell / "STOP").write_text("")
+        pricing = json.loads((ROOT / "config" / "pricing.json").read_text())
+        code = meter(self.tmp / "st", cell, pricing, cap_usd=100.0, timeout_min=5, poll_s=0.01)
+        self.assertEqual(code, 0)
+        lines = (cell / "usage.jsonl").read_text().strip().splitlines()
+        self.assertEqual(len(lines), 8)
+        # A second meter pass over the same storage must not duplicate entries.
+        meter(self.tmp / "st", cell, pricing, cap_usd=100.0, timeout_min=5, poll_s=0.01)
+        self.assertEqual(len((cell / "usage.jsonl").read_text().strip().splitlines()), 8)
+
+    def test_meter_enforces_budget(self):
+        _write_storage(self.tmp / "st")
+        cell = self.tmp / "cell"
+        cell.mkdir()
+        pricing = json.loads((ROOT / "config" / "pricing.json").read_text())
+        code = meter(self.tmp / "st", cell, pricing, cap_usd=0.0001, timeout_min=5, poll_s=0.01)
+        self.assertEqual(code, 3)
+        self.assertEqual(json.loads((cell / "meter.json").read_text())["outcome"], "budget_exceeded")
+
+    def test_orchestration_stats(self):
+        _write_storage(self.tmp / "cell" / "plugin-storage")
+        steps, sessions = collect_mod._load_steps(self.tmp / "cell", None)
+        stats = collect_mod._orchestration_stats(self.tmp / "cell", None, steps, sessions)
+        self.assertEqual(stats["delegations"], {"inline": 2, "isolated": 1, "resume": 1})
+        self.assertEqual(stats["roundTrips"], 4)
+        self.assertEqual(stats["firstWaveDelegations"], 2)  # handoff + isolated_handoff before the first return
+        self.assertEqual(stats["reworkRounds"], 2)
+        self.assertEqual(stats["selfExecutions"], 1)
+        self.assertEqual(stats["modesUsed"], ["inline", "isolated", "resume", "self"])
+        self.assertEqual(stats["telemetry"]["inlineSwitches"], 2)
+        self.assertEqual(stats["telemetry"]["isolatedWorkerSessions"], 1)
+
+
+class EvaluateTests(unittest.TestCase):
+    TASK = {"id": "T", "suites": [{"id": "s"}, {"id": "u", "scoring": "secondary"}], "checks": []}
+
+    def test_pass_and_regression(self):
+        cal = {"f2p": ["s::new"], "p2p": ["s::old", "u::up"]}
+        raw = {"tests": {"s::new": "pass", "s::old": "pass", "u::up": "fail"}, "checks": [], "changes": {}, "suites": []}
+        ev = evaluate(self.TASK, raw, cal)
+        self.assertTrue(ev["pass"])  # secondary failures never decide
+        self.assertEqual(ev["secondary"]["p2pBroken"], ["u::up"])
+        raw["tests"]["s::old"] = "fail"
+        ev = evaluate(self.TASK, raw, cal)
+        self.assertFalse(ev["pass"])
+        self.assertEqual(ev["sideEffects"]["brokenExistingTests"], 1)
+
+    def test_missing_test_counts_as_failure(self):
+        cal = {"f2p": ["s::new"], "p2p": []}
+        ev = evaluate(self.TASK, {"tests": {}, "checks": [], "changes": {}, "suites": []}, cal)
+        self.assertFalse(ev["pass"])
+
+    def test_failed_required_check(self):
+        cal = {"f2p": [], "p2p": []}
+        raw = {"tests": {}, "checks": [{"id": "c", "pass": False, "required": True}], "changes": {}, "suites": []}
+        self.assertFalse(evaluate(self.TASK, raw, cal)["pass"])
+
+    def test_rubric_task_is_pending(self):
+        task = dict(self.TASK, rubric="rubric.json")
+        ev = evaluate(task, {"tests": {}, "checks": [], "changes": {}, "suites": []}, {"f2p": [], "p2p": []})
+        self.assertIsNone(ev["pass"])
+        self.assertTrue(ev["automatedPass"])
+
+
+class TaskCheckTests(unittest.TestCase):
+    """The scripted checks of the polish tasks, on synthetic edits."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _run(self, script, golden, ws, changes, interpreter=sys.executable):
+        (self.tmp / "changes.json").write_text(json.dumps(changes))
+        env = {**os.environ, "GOLDEN": str(golden), "WORKSPACE": str(ws), "CHANGES_JSON": str(self.tmp / "changes.json"),
+               "CHECK_OUT": str(self.tmp / "out.json")}
+        return subprocess.run([interpreter, str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def test_readme_section_check(self):
+        script = ROOT / "tasks" / "T07-ky-readme-retry-copy" / "checks" / "check_retry_section.py"
+        golden, ws = self.tmp / "g", self.tmp / "w"
+        golden.mkdir()
+        ws.mkdir()
+        original = ("# x\n\n##### retry\n\nType: `object`\nDefault: `2`\n\nIf `retry` is a number, it will be used as `limit` and the other "
+                    "defaults will remain in place, really, as described [here](https://e.x/a). Timestamps from 2001-09-09 onwards.\n\n"
+                    "```js\nky(url, {retry: 1});\n```\n\n##### timeout\n\nT\n")
+        (golden / "readme.md").write_text(original)
+        changes = {"added": [], "removed": [], "modified": ["readme.md"]}
+        good = original.replace("it will be used as `limit` and the other defaults will remain in place, really, as described",
+                                "it sets `limit` and keeps the other defaults, as described")
+        (ws / "readme.md").write_text(good)
+        self.assertEqual(self._run(script, golden, ws, changes).returncode, 0)
+        (ws / "readme.md").write_text(good.replace("`limit`", "limit"))
+        self.assertNotEqual(self._run(script, golden, ws, changes).returncode, 0)
+        (ws / "readme.md").write_text(good.replace("2001-09-09", "2001"))
+        self.assertNotEqual(self._run(script, golden, ws, changes).returncode, 0)
+        (ws / "readme.md").write_text(good.replace("{retry: 1}", "{retry: 2}"))
+        self.assertNotEqual(self._run(script, golden, ws, changes).returncode, 0)
+        (ws / "readme.md").write_text(good.replace("##### timeout\n\nT", "##### timeout\n\nChanged"))
+        self.assertNotEqual(self._run(script, golden, ws, changes).returncode, 0)
+        (ws / "readme.md").write_text(original)
+        self.assertNotEqual(self._run(script, golden, ws, {"added": [], "removed": [], "modified": []}).returncode, 0)
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_equivalence_check_with_stub_modules(self):
+        script = ROOT / "tasks" / "T08-commander-suggest-naming" / "checks" / "equivalence.mjs"
+        golden, ws = self.tmp / "g", self.tmp / "w"
+        stub = ("export function suggestSimilar(word, candidates) {\n"
+                "  if (!candidates || candidates.length === 0) return '';\n"
+                "  const hits = candidates.filter((c) => c[0] === word[0]).sort();\n"
+                "  return hits.length ? `\\n(Did you mean ${hits[0]}?)` : '';\n}\n")
+        for root in (golden, ws):
+            (root / "lib").mkdir(parents=True)
+            (root / "lib" / "suggestSimilar.js").write_text(stub)
+            (root / "package.json").write_text('{"type": "module"}')
+        renamed = stub.replace("hits", "matches")
+        (ws / "lib" / "suggestSimilar.js").write_text(renamed)
+        self.assertEqual(self._run(script, golden, ws, {}, interpreter="node").returncode, 0)
+        (ws / "lib" / "suggestSimilar.js").write_text(renamed.replace(".sort()", ".sort().reverse()"))
+        self.assertNotEqual(self._run(script, golden, ws, {}, interpreter="node").returncode, 0)
+
+
+class PromotionMetricsAndDriverTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bench-promo-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_match_protected_paths(self):
+        from benchlib.verify import _match_protected_paths
+        changes = {
+            "added": ["tests/new_test.py", "src/helper.py"],
+            "modified": ["test/unit.js", "src/contest.py"],
+            "removed": ["tests/old.py"],
+        }
+        matched = _match_protected_paths(changes, ["tests", "test/"])
+        self.assertEqual(matched, ["test/unit.js", "tests/new_test.py", "tests/old.py"])
+
+    def test_frontier_counterfactual_and_governance(self):
+        from benchlib.collect import _compute_frontier_and_counterfactual, _orchestration_stats
+        cell = self.tmp / "cell"
+        (cell / "plugin-storage").mkdir(parents=True)
+        (cell / "plugin-storage" / "state.json").write_text(json.dumps({
+            "sessions": {
+                "s1": {
+                    "history": [
+                        {"ts": 1, "type": "isolated_handoff"},
+                        {"ts": 2, "type": "worker_hard_cap"},
+                        {"ts": 3, "type": "planner_self_scope_warn"},
+                    ]
+                }
+            }
+        }))
+        steps = [
+            {"sid": "s1", "role": "planner", "provider": "openai", "model": "gpt-flagship", "uncachedInput": 1000, "cacheRead": 9000, "output": 200},
+            {"sid": "s1", "role": "executor", "provider": "workbuddy", "model": "hy4flash-free", "uncachedInput": 2000, "cacheRead": 8000, "output": 500},
+        ]
+        orch = _orchestration_stats(cell, ["s1"], steps, {"s1": {}})
+        self.assertEqual(orch["governance"]["worker_hard_cap"], 1)
+        self.assertEqual(orch["governance"]["planner_self_scope_warn"], 1)
+        self.assertEqual(orch["governance"]["total"], 2)
+
+        pricing = {"models": {"openai/gpt-flagship": {"input": 5.0, "cacheRead": 0.5, "output": 20.0}}}
+        cfg = {"models": {"flagship": {"provider": "openai", "model": "gpt-flagship"}}}
+        f_steps, cf = _compute_frontier_and_counterfactual(steps, pricing, cfg, "C", 0.01)
+        self.assertEqual(f_steps, 1)
+        self.assertIsNotNone(cf)
+        self.assertGreater(cf["plannerOnlyUsd"], 0.01)
+
+    def test_build_arm_patch_yaml_and_placeholder_guard(self):
+        from benchlib.common import BenchError
+        from benchlib.driver import build_arm_patch_yaml
+        cfg = {
+            "models": {
+                "flagship": {"provider": "openai", "model": "gpt-6.2-sol", "reasoningEffort": "high"},
+                "cheap": {"provider": "workbuddy", "model": "hy4flash-free", "reasoningEffort": ""},
+            },
+            "arms": {
+                "A": {"dshSessionModel": "flagship", "pluginGlobalConfig": {"defaultEnabled": False}},
+                "C": {
+                    "dshSessionModel": "flagship",
+                    "pluginGlobalConfig": {
+                        "defaultEnabled": True,
+                        "plannerProvider": "<models.flagship.provider>",
+                        "plannerModel": "<models.flagship.model>",
+                        "executorProvider": "<models.cheap.provider>",
+                        "executorModel": "<models.cheap.model>",
+                        "executionMode": "auto",
+                    },
+                },
+            },
+        }
+        yaml_a = build_arm_patch_yaml("A", cfg, self.tmp / "ps-a")
+        self.assertIn("defaultEnabled: false", yaml_a)
+        self.assertIn('model: "gpt-6.2-sol"', yaml_a)
+
+        yaml_c = build_arm_patch_yaml("C", cfg, self.tmp / "ps-c")
+        self.assertIn("defaultEnabled: true", yaml_c)
+        self.assertIn('executorModel: "hy4flash-free"', yaml_c)
+        self.assertIn('storageDir:', yaml_c)
+
+        bad_cfg = {**cfg, "models": {**cfg["models"], "cheap": {"provider": "REPLACE_ME", "model": "REPLACE_ME"}}}
+        with self.assertRaises(BenchError):
+            build_arm_patch_yaml("C", bad_cfg, self.tmp / "ps-bad")
+
+
+if __name__ == "__main__":
+    unittest.main()

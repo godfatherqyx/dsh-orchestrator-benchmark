@@ -1,0 +1,390 @@
+diff --git a/.github/workflows/nightly.yaml b/.github/workflows/nightly.yaml
+index 8b13b8158f58048cd7df4098f03d8666d21edc43..1e732baaa9412716b7dccd0d129d0bfda05f7a4f 100644
+--- a/.github/workflows/nightly.yaml
++++ b/.github/workflows/nightly.yaml
+@@ -22,7 +22,6 @@ jobs:
+           - {name: Random 3.13, python: '3.13', tox: random}
+           - {name: Random 3.12, python: '3.12', tox: random}
+           - {name: Random 3.11, python: '3.11', tox: random}
+-          - {name: Random 3.10, python: '3.10', tox: random}
+           - {name: Random Windows, python: '3.15', tox: random, os: windows-latest}
+           - {name: Random Mac, python: '3.15', tox: random, os: macos-latest}
+           - {name: Stress 3.15, python: '3.15', tox: stress-py3.15}
+diff --git a/.github/workflows/tests.yaml b/.github/workflows/tests.yaml
+index b453ce87fc9e18e794ed433de3cf90205d398563..fb8dd8e905b8da2e819e03531e16798b8544bfaa 100644
+--- a/.github/workflows/tests.yaml
++++ b/.github/workflows/tests.yaml
+@@ -25,7 +25,6 @@ jobs:
+           - {python: '3.13'}
+           - {python: '3.12'}
+           - {python: '3.11'}
+-          - {python: '3.10'}
+           - {name: PyPy, python: 'pypy-3.11', tox: pypy3.11}
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+diff --git a/CHANGES.md b/CHANGES.md
+index 3e10f581761d6355d5c93fd48987d3cdea9267b0..e30eea0c0045e08e6483bbf6b52468253617a305 100644
+--- a/CHANGES.md
++++ b/CHANGES.md
+@@ -2,6 +2,7 @@
+ 
+ Unreleased
+ 
++- Drop support for Python 3.10. {pr}`3920`
+ - A parameter name that is not a valid Python identifier, or that is a Python
+   keyword, is deprecated and raises `TypeError` in Click 9.0. {pr}`3866`
+ - An {class}`Option` name written as a Python identifier is deprecated when it
+diff --git a/examples/aliases/pyproject.toml b/examples/aliases/pyproject.toml
+index afdfb7d4e60106561cf054b37e929f0fdcce83c3..e37d416e11fe81fd3c8e7f190fdb74556e31419b 100644
+--- a/examples/aliases/pyproject.toml
++++ b/examples/aliases/pyproject.toml
+@@ -2,7 +2,7 @@
+ name = "click-example-aliases"
+ version = "1.0.0"
+ description = "Click aliases example"
+-requires-python = ">=3.10"
++requires-python = ">=3.11"
+ dependencies = [
+     "click>=8.1",
+ ]
+diff --git a/examples/colors/pyproject.toml b/examples/colors/pyproject.toml
+index 5b4219eb2088dfe7fee8ffdb6a88f956cec950a2..e3b6367bca288e8b68285f21a7733fa21fecfe73 100644
+--- a/examples/colors/pyproject.toml
++++ b/examples/colors/pyproject.toml
+@@ -2,7 +2,7 @@
+ name = "click-example-colors"
+ version = "1.0.0"
+ description = "Click colors example"
+-requires-python = ">=3.10"
++requires-python = ">=3.11"
+ dependencies = [
+     "click>=8.1",
+ ]
+diff --git a/examples/completion/pyproject.toml b/examples/completion/pyproject.toml
+index c1c983d7a675f795d0a13641a0c0a18da1587a0e..37ed4456c8ee8b7e890f341059bbf86e14db0a54 100644
+--- a/examples/completion/pyproject.toml
++++ b/examples/completion/pyproject.toml
+@@ -2,7 +2,7 @@
+ name = "click-example-completion"
+ version = "1.0.0"
+ description = "Click completion example"
+-requires-python = ">=3.10"
++requires-python = ">=3.11"
+ dependencies = [
+     "click>=8.1",
+ ]
+diff --git a/examples/complex/pyproject.toml b/examples/complex/pyproject.toml
+index 248f1acbb6140f817983cb11c90c228f9711a36d..593f0759d60770cda905d27479ea25245a9ecbca 100644
+--- a/examples/complex/pyproject.toml
++++ b/examples/complex/pyproject.toml
+@@ -2,7 +2,7 @@
+ name = "click-example-complex"
+ version = "1.0.0"
+ description = "Click complex example"
+-requires-python = ">=3.10"
++requires-python = ">=3.11"
+ dependencies = [
+     "click>=8.1",
+ ]
+diff --git a/examples/imagepipe/pyproject.toml b/examples/imagepipe/pyproject.toml
+index 7ee3090d535892b501dd06e256319e0200a21164..99ef94bb42122a71fbc787f6cdf5a4a38075d7c0 100644
+--- a/examples/imagepipe/pyproject.toml
++++ b/examples/imagepipe/pyproject.toml
+@@ -2,7 +2,7 @@
+ name = "click-example-imagepipe"
+ version = "1.0.0"
+ description = "Click imagepipe example"
+-requires-python = ">=3.10"
++requires-python = ">=3.11"
+ dependencies = [
+     "click>=8.1",
+     "pillow",
+diff --git a/examples/inout/pyproject.toml b/examples/inout/pyproject.toml
+index 5ff140bbb47f2ac68c86c0c3ea33ba79f17d7230..f88f2acb5909162e5fab7c5c6daa9fd6e7f6fdc2 100644
+--- a/examples/inout/pyproject.toml
++++ b/examples/inout/pyproject.toml
+@@ -2,7 +2,7 @@
+ name = "click-example-inout"
+ version = "1.0.0"
+ description = "Click inout example"
+-requires-python = ">=3.10"
++requires-python = ">=3.11"
+ dependencies = [
+     "click>=8.1",
+ ]
+diff --git a/examples/naval/pyproject.toml b/examples/naval/pyproject.toml
+index 1915de4af86afed493fac007ec5b1a4f4a55035e..27706aefaebd242d9b43e8d1d6768c62fd006f8f 100644
+--- a/examples/naval/pyproject.toml
++++ b/examples/naval/pyproject.toml
+@@ -2,7 +2,7 @@
+ name = "click-example-naval"
+ version = "1.0.0"
+ description = "Click naval example"
+-requires-python = ">=3.10"
++requires-python = ">=3.11"
+ dependencies = [
+     "click>=8.1",
+ ]
+diff --git a/examples/repo/pyproject.toml b/examples/repo/pyproject.toml
+index fab1153ab07f30ddc46b1bd574a2ab54784c9c39..531f0f862d194bf990e2a3bec379a9e21e949fa8 100644
+--- a/examples/repo/pyproject.toml
++++ b/examples/repo/pyproject.toml
+@@ -2,7 +2,7 @@
+ name = "click-example-repo"
+ version = "1.0.0"
+ description = "Click repo example"
+-requires-python = ">=3.10"
++requires-python = ">=3.11"
+ dependencies = [
+     "click>=8.1",
+ ]
+diff --git a/examples/termui/pyproject.toml b/examples/termui/pyproject.toml
+index a80e21fb1cbfc345e1b6b4ca3e03fa8f3c923c9a..bfadbc53afa308326f01c0293e7add120e3c29f6 100644
+--- a/examples/termui/pyproject.toml
++++ b/examples/termui/pyproject.toml
+@@ -2,7 +2,7 @@
+ name = "click-example-termui"
+ version = "1.0.0"
+ description = "Click termui example"
+-requires-python = ">=3.10"
++requires-python = ">=3.11"
+ dependencies = [
+     "click>=8.1",
+ ]
+diff --git a/examples/validation/pyproject.toml b/examples/validation/pyproject.toml
+index 7fcffbedbf48d538298e4d79be3168014bb778d6..69333b7244d57001ab7228ddaa8f69fbf73683c2 100644
+--- a/examples/validation/pyproject.toml
++++ b/examples/validation/pyproject.toml
+@@ -2,7 +2,7 @@
+ name = "click-example-validation"
+ version = "1.0.0"
+ description = "Click validation example"
+-requires-python = ">=3.10"
++requires-python = ">=3.11"
+ dependencies = [
+     "click>=8.1",
+ ]
+diff --git a/pyproject.toml b/pyproject.toml
+index 9f946106962fee13787236138c79fe4f53e9f56d..4de87416261c89f73ef1ec8736b9d65f2759f974 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -13,7 +13,7 @@ classifiers = [
+     "Programming Language :: Python",
+     "Typing :: Typed",
+ ]
+-requires-python = ">=3.10"
++requires-python = ">=3.11"
+ 
+ [project.urls]
+ Donate = "https://palletsprojects.com/donate"
+@@ -105,14 +105,14 @@ exclude_also = [
+ ]
+ 
+ [tool.mypy]
+-python_version = "3.10"
++python_version = "3.11"
+ files = ["src", "tests/typing"]
+ show_error_codes = true
+ pretty = true
+ strict = true
+ 
+ [tool.pyright]
+-pythonVersion = "3.10"
++pythonVersion = "3.11"
+ include = ["src", "tests/typing"]
+ typeCheckingMode = "basic"
+ 
+@@ -144,7 +144,7 @@ order-by-type = false
+ 
+ [tool.tox]
+ env_list = [
+-    "py3.15", "py3.14", "py3.13", "py3.12", "py3.11", "py3.10",
++    "py3.15", "py3.14", "py3.13", "py3.12", "py3.11",
+     "py3.15t",
+     "pypy3.11",
+     "stress-py3.15", "stress-py3.15t",
+diff --git a/src/click/core.py b/src/click/core.py
+index b4317257c1ed6f2384c981932901cb0de9f40863..e9c2de66ecfeb07ba25f784e542f0c6d3371973d 100644
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -49,8 +49,6 @@ from .utils import echo
+ from .utils import make_str
+ 
+ if t.TYPE_CHECKING:
+-    from typing_extensions import Self
+-
+     from .shell_completion import CompletionItem
+ 
+ F = t.TypeVar("F", bound="t.Callable[..., t.Any]")
+@@ -575,7 +573,7 @@ class Context:
+             "auto_envvar_prefix": self.auto_envvar_prefix,
+         }
+ 
+-    def __enter__(self) -> Self:
++    def __enter__(self) -> t.Self:
+         self._depth += 1
+         push_context(self)
+         return self
+diff --git a/src/click/decorators.py b/src/click/decorators.py
+index 0c7b6c45550c438543276367ca99f4b21bda33a7..c1f2d56900eaf1033f83ede624a0f3c79a5a7570 100644
+--- a/src/click/decorators.py
++++ b/src/click/decorators.py
+@@ -14,18 +14,14 @@ from .core import Parameter
+ from .globals import get_current_context
+ from .utils import echo
+ 
+-if t.TYPE_CHECKING:
+-    import typing_extensions as te
+-
+-    P = te.ParamSpec("P")
+-
++P = t.ParamSpec("P")
+ R = t.TypeVar("R")
+ T = t.TypeVar("T")
+ _AnyCallable = t.Callable[..., t.Any]
+ FC = t.TypeVar("FC", bound="_AnyCallable | Command")
+ 
+ 
+-def pass_context(f: t.Callable[te.Concatenate[Context, P], R]) -> t.Callable[P, R]:
++def pass_context(f: t.Callable[t.Concatenate[Context, P], R]) -> t.Callable[P, R]:
+     """Marks a callback as wanting to receive the current context
+     object as first argument.
+     """
+@@ -36,7 +32,7 @@ def pass_context(f: t.Callable[te.Concatenate[Context, P], R]) -> t.Callable[P,
+     return update_wrapper(new_func, f)
+ 
+ 
+-def pass_obj(f: t.Callable[te.Concatenate[T, P], R]) -> t.Callable[P, R]:
++def pass_obj(f: t.Callable[t.Concatenate[T, P], R]) -> t.Callable[P, R]:
+     """Similar to :func:`pass_context`, but only pass the object on the
+     context onwards (:attr:`Context.obj`).  This is useful if that object
+     represents the state of a nested system.
+@@ -50,7 +46,7 @@ def pass_obj(f: t.Callable[te.Concatenate[T, P], R]) -> t.Callable[P, R]:
+ 
+ def make_pass_decorator(
+     object_type: type[T], ensure: bool = False
+-) -> t.Callable[[t.Callable[te.Concatenate[T, P], R]], t.Callable[P, R]]:
++) -> t.Callable[[t.Callable[t.Concatenate[T, P], R]], t.Callable[P, R]]:
+     """Given an object type this creates a decorator that will work
+     similar to :func:`pass_obj` but instead of passing the object of the
+     current context, it will find the innermost context of type
+@@ -73,7 +69,7 @@ def make_pass_decorator(
+                    remembered on the context if it's not there yet.
+     """
+ 
+-    def decorator(f: t.Callable[te.Concatenate[T, P], R]) -> t.Callable[P, R]:
++    def decorator(f: t.Callable[t.Concatenate[T, P], R]) -> t.Callable[P, R]:
+         def new_func(*args: P.args, **kwargs: P.kwargs) -> R:
+             ctx = get_current_context()
+ 
+@@ -99,7 +95,7 @@ def make_pass_decorator(
+ 
+ def pass_meta_key(
+     key: str, *, doc_description: str | None = None
+-) -> t.Callable[[t.Callable[te.Concatenate[T, P], R]], t.Callable[P, R]]:
++) -> t.Callable[[t.Callable[t.Concatenate[T, P], R]], t.Callable[P, R]]:
+     """Create a decorator that passes a key from
+     :attr:`click.Context.meta` as the first argument to the decorated
+     function.
+@@ -112,7 +108,7 @@ def pass_meta_key(
+     .. versionadded:: 8.0
+     """
+ 
+-    def decorator(f: t.Callable[te.Concatenate[T, P], R]) -> t.Callable[P, R]:
++    def decorator(f: t.Callable[t.Concatenate[T, P], R]) -> t.Callable[P, R]:
+         def new_func(*args: P.args, **kwargs: P.kwargs) -> R:
+             ctx = get_current_context()
+             obj = ctx.meta[key]
+diff --git a/src/click/types.py b/src/click/types.py
+index b6e98a965a8fc136f9b1bc16ca7eb3616a21dc1c..5d11e9f5b313f4cde1b893e07b201acc3f11d423 100644
+--- a/src/click/types.py
++++ b/src/click/types.py
+@@ -247,18 +247,8 @@ class CompositeParamType(ParamType[_ValueT_co]):
+     def arity(self) -> int: ...  # type: ignore[override]
+ 
+ 
+-if t.TYPE_CHECKING:
+-    # on Python 3.10 this will raise a TypeError
+-
+-    class FuncParamTypeInfoDict(
+-        ParamTypeInfoDict,
+-        t.Generic[_ValueT_contra, _ValueT_co],
+-    ):
+-        func: t.Callable[[_ValueT_contra], _ValueT_co]
+-else:
+-
+-    class FuncParamTypeInfoDict(ParamTypeInfoDict):
+-        func: t.Callable[[t.Any], t.Any]
++class FuncParamTypeInfoDict(ParamTypeInfoDict, t.Generic[_ValueT_contra, _ValueT_co]):
++    func: t.Callable[[_ValueT_contra], _ValueT_co]
+ 
+ 
+ class FuncParamType(ParamType[_ValueT_co], t.Generic[_ValueT_contra, _ValueT_co]):
+@@ -326,17 +316,9 @@ class StringParamType(ParamType[str]):
+         return "STRING"
+ 
+ 
+-if t.TYPE_CHECKING:
+-    # on Python 3.10 this will raise a TypeError
+-
+-    class ChoiceInfoDict(ParamTypeInfoDict, t.Generic[_ValueT_co]):
+-        choices: tuple[_ValueT_co, ...]
+-        case_sensitive: bool
+-else:
+-
+-    class ChoiceInfoDict(ParamTypeInfoDict):
+-        choices: tuple[t.Any, ...]
+-        case_sensitive: bool
++class ChoiceInfoDict(ParamTypeInfoDict, t.Generic[_ValueT_co]):
++    choices: tuple[_ValueT_co, ...]
++    case_sensitive: bool
+ 
+ 
+ class Choice(ParamType[_ValueT_co], t.Generic[_ValueT_co]):
+@@ -610,23 +592,12 @@ class _NumberParamTypeBase(
+             )
+ 
+ 
+-if t.TYPE_CHECKING:
+-    # on Python 3.10 this will raise a TypeError
+-
+-    class NumberRangeInfoDict(ParamTypeInfoDict, t.Generic[_FloatValueT_co]):
+-        min: _FloatValueT_co | None
+-        max: _FloatValueT_co | None
+-        min_open: bool
+-        max_open: bool
+-        clamp: bool
+-else:
+-
+-    class NumberRangeInfoDict(ParamTypeInfoDict):
+-        min: t.Any | None
+-        max: t.Any | None
+-        min_open: bool
+-        max_open: bool
+-        clamp: bool
++class NumberRangeInfoDict(ParamTypeInfoDict, t.Generic[_FloatValueT_co]):
++    min: _FloatValueT_co | None
++    max: _FloatValueT_co | None
++    min_open: bool
++    max_open: bool
++    clamp: bool
+ 
+ 
+ class _NumberRangeBase(
+diff --git a/src/click/utils.py b/src/click/utils.py
+index 617ff5ed274248831333009e8c7e76db65484351..417c89a0e88765c7a508ad184e520723b2906459 100644
+--- a/src/click/utils.py
++++ b/src/click/utils.py
+@@ -21,11 +21,7 @@ from ._compat import text_streams
+ from ._compat import WIN
+ from .globals import resolve_color_default
+ 
+-if t.TYPE_CHECKING:
+-    import typing_extensions as te
+-
+-    P = te.ParamSpec("P")
+-
++P = t.ParamSpec("P")
+ R = t.TypeVar("R")
+ 
+ 

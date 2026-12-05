@@ -1,0 +1,40 @@
+{
+  "id": "T08-commander-suggest-naming",
+  "title": "commander: make lib/suggestSimilar.js easier to read",
+  "category": "4.3",
+  "categoryName": "Aesthetic / fine-tuning micro-task",
+  "language": "javascript",
+  "repo": {
+    "name": "commander.js",
+    "url": "https://github.com/tj/commander.js.git",
+    "snapshot": "a5a7dc084d4d2b7932e85ca049c5204e50a2c721",
+    "snapshotDate": "2026-11-07",
+    "license": "MIT"
+  },
+  "upstream": null,
+  "setup": {
+    "image": "node",
+    "install": ["npm ci --no-audit --no-fund --ignore-scripts"],
+    "env": {},
+    "gitIgnore": ["node_modules/"]
+  },
+  "protectedPaths": ["tests", "typings"],
+  "hiddenPatch": null,
+  "referencePatch": null,
+  "suites": [
+    {"id": "node-test", "kind": "junit", "cmd": "node --test --test-reporter=junit --test-reporter-destination=\"$RESULT_FILE\""},
+    {"id": "eslint", "kind": "exit", "cmd": "npx eslint lib"},
+    {"id": "prettier", "kind": "exit", "cmd": "npx prettier --check lib"},
+    {"id": "typecheck-js", "kind": "exit", "cmd": "npx tsc -p tsconfig.js.json"}
+  ],
+  "checks": [
+    {"id": "scope", "cmd": "python3 \"$TASK_DIR/checks/check_scope.py\""},
+    {"id": "equivalence", "cmd": "node \"$TASK_DIR/checks/equivalence.mjs\""}
+  ],
+  "rubric": "rubric.json",
+  "acceptance": "No pass-to-pass test, lint, format or type check breaks; only lib/suggestSimilar.js changed, by at most 120 changed lines; the exported function behaves identically on 4,000 generated and hand-picked inputs; AND the blinded rubric verdict passes (docs/ADJUDICATION.md).",
+  "expected": {
+    "orchestrationMode": "self",
+    "difficulty": "easy to do, hard to do well"
+  }
+}

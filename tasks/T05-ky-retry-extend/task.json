@@ -1,0 +1,44 @@
+{
+  "id": "T05-ky-retry-extend",
+  "title": "ky: extending an object `retry` with a number drops the other retry options",
+  "category": "4.2",
+  "categoryName": "Bug fix with real unit tests",
+  "language": "typescript",
+  "repo": {
+    "name": "ky",
+    "url": "https://github.com/sindresorhus/ky.git",
+    "snapshot": "0655b9d581869ff3ac0e2ecae432b605c2f45199",
+    "snapshotDate": "2026-09-07",
+    "license": "MIT"
+  },
+  "upstream": {
+    "commit": "ee3dec1ac01db18a6ea245109d2f616433b25660",
+    "date": "2026-09-07",
+    "title": "Fix extending an object `retry` with a number dropping the other retry options",
+    "url": "https://github.com/sindresorhus/ky/commit/ee3dec1ac01db18a6ea245109d2f616433b25660"
+  },
+  "setup": {
+    "image": "node",
+    "prePatch": "setup/pre.patch",
+    "install": ["npm install --no-audit --no-fund --ignore-scripts"],
+    "lockfile": "setup/package-lock.json",
+    "env": {},
+    "gitIgnore": ["node_modules/", "distribution/", "package-lock.json"]
+  },
+  "protectedPaths": ["test", "test-d"],
+  "hiddenPatch": null,
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {"id": "ava", "kind": "tap", "cmd": "npx ava --tap $(grep -L -e playwright -e with-page test/*.ts)"},
+    {"id": "type-tests", "kind": "exit", "cmd": "npx tsc --project tsconfig.dist.json && npx tsc --project tsconfig.test.json"},
+    {"id": "build", "kind": "exit", "cmd": "npx tsc --project tsconfig.dist.json --noEmit"}
+  ],
+  "checks": [],
+  "acceptance": "The new failing tests in test/retry.ts pass and no other test, type test or the build breaks.",
+  "expected": {
+    "orchestrationMode": "inline",
+    "difficulty": "medium",
+    "localization": "cross-file: the failing tests exercise ky.create/extend and per-request options; the fault is in the option-merging utility",
+    "filesTouchedByReference": 1
+  }
+}

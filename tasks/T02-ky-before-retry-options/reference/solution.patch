@@ -1,0 +1,252 @@
+diff --git a/readme.md b/readme.md
+index 28f1e0443ed15dd196e5d1cf452c03a40820575a..17e9b4a7f6d6ab3e53a7f9029fd0a689ed207b7d 100644
+--- a/readme.md
++++ b/readme.md
+@@ -574,6 +574,31 @@ If the request received a response, the error will be of type `HTTPError`. The `
+ 
+ You can prevent Ky from retrying the request by throwing an error. Ky will not handle it in any way and the error will be propagated to the request initiator. The rest of the `beforeRetry` hooks will not be called in this case. Alternatively, you can return the [`ky.stop`](#kystop) symbol to do the same thing but without propagating an error (this has some limitations, see `ky.stop` docs for details).
+ 
++**Changing options:**
++
++Return `{options: {...}}` to change `onUploadProgress`, `onDownloadProgress`, `timeout`, `fetch`, or `throwHttpErrors` for this retry and the ones after it. Omitted options keep their value, and `undefined` restores Ky's default, not the value from `ky.create()` or `ky.extend()`. Any other option, or an invalid value, throws an error. The remaining `beforeRetry` hooks still run and see the new progress callbacks in `options`. The `options` a hook receives never include `timeout`, `fetch`, or `throwHttpErrors`.
++
++For example, turn off upload progress after a network error. Upload progress needs a streamed request body, which Chromium only sends over HTTP/2 or HTTP/3, so the upload fails on an HTTP/1.1 connection. Only retry an upload when it is safe to send it again, since a network error does not tell whether the server got the request.
++
++```js
++import ky, {isNetworkError} from 'ky';
++
++await ky.put(uploadUrl, {
++	body: file,
++	onUploadProgress: updateProgress,
++	retry: {limit: 1},
++	hooks: {
++		beforeRetry: [
++			({error}) => {
++				if (isNetworkError(error)) {
++					return {options: {onUploadProgress: undefined}};
++				}
++			}
++		]
++	}
++});
++```
++
+ **Modifying headers:**
+ 
+ ```js
+@@ -805,7 +830,7 @@ Type: `Function`
+ Upload progress event handler.
+ 
+ > [!NOTE]
+-> Requires [request stream support](https://caniuse.com/wf-fetch-request-streams) and, in Chromium-based browsers, an HTTP/2 or HTTP/3 connection (streaming uploads over HTTP/1.1 fail with a network error, even over plain HTTP). This handler is silently ignored in unsupported environments and for requests with `keepalive: true` or `mode: 'no-cors'`, since they cannot use streaming request bodies.
++> Requires [request stream support](https://caniuse.com/wf-fetch-request-streams) and, in Chromium-based browsers, an HTTP/2 or HTTP/3 connection (streaming uploads over HTTP/1.1 fail with a network error, even over plain HTTP). This handler is silently ignored in unsupported environments and for requests with `keepalive: true` or `mode: 'no-cors'`, since they cannot use streaming request bodies. If an upload fails over HTTP/1.1 in Chromium, you can retry it without upload progress by returning `{options: {onUploadProgress: undefined}}` from a [`beforeRetry`](#hooksbeforeretry) hook.
+ 
+ The function receives these arguments:
+ - `progress` is an object with these properties:
+diff --git a/source/core/Ky.ts b/source/core/Ky.ts
+index cd47f83eac198c3c8457d8889ee65c66edbc5fa6..68e76a1d4e48faa572158e0a08fdecdf9ebf8b4b 100644
+--- a/source/core/Ky.ts
++++ b/source/core/Ky.ts
+@@ -50,6 +50,7 @@ import {
+ 	responseTypes,
+ 	getSupportedResponseTypes,
+ 	stop,
++	beforeRetryOptionKeys,
+ 	isRetryMarker,
+ 	supportsAbortController,
+ 	supportsAbortSignal,
+@@ -213,6 +214,9 @@ const validateTimeoutOption = (value: unknown, name: 'timeout' | 'totalTimeout')
+ 	}
+ };
+ 
++// Defaults only replace `undefined`, so a `null` reaches the validation and is reported instead of silently becoming the default.
++const withAttemptDefaults = ({throwHttpErrors = true, timeout = 10_000, fetch = globalThis.fetch.bind(globalThis)}: Options) => ({throwHttpErrors, timeout, fetch});
++
+ // These callbacks are called directly, so a non-function value otherwise surfaces as a runtime error naming Ky's own internals rather than the option the caller set.
+ const validateCallbackOptions = (options: Record<string, unknown>): void => {
+ 	for (const key of ['parseJson', 'stringifyJson', 'fetch', 'onDownloadProgress', 'onUploadProgress'] as const) {
+@@ -460,10 +464,7 @@ export class Ky {
+ 		// Defaults only replace `undefined`, so a `null` reaches the validation below and is reported instead of silently becoming the default.
+ 		const {
+ 			maxResponseSize = Number.POSITIVE_INFINITY,
+-			throwHttpErrors = true,
+-			timeout = 10_000,
+ 			totalTimeout = false,
+-			fetch = globalThis.fetch.bind(globalThis),
+ 		} = options;
+ 		if (Object.hasOwn(options, 'prefixUrl')) {
+ 			throw new Error(prefixUrlRenamedErrorMessage);
+@@ -490,16 +491,14 @@ export class Ky {
+ 			// eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
+ 			prefix: String(options.prefix || ''),
+ 			retry: normalizeRetryOptions(options.retry),
+-			throwHttpErrors,
+-			timeout,
++			...withAttemptDefaults(options),
+ 			totalTimeout,
+ 			maxResponseSize,
+-			fetch,
+ 			context: options.context ?? {},
+ 		};
+ 		// Checked here rather than on the way out, because the constructor already calls `stringifyJson`.
+ 		validateCallbackOptions(this.#options);
+-		validateTimeoutOption(timeout, 'timeout');
++		validateTimeoutOption(this.#options.timeout, 'timeout');
+ 		validateTimeoutOption(totalTimeout, 'totalTimeout');
+ 		this.#retryLimit = this.#options.retry.limit;
+ 
+@@ -1204,6 +1203,10 @@ export class Ky {
+ 			if (hookResult === stop) {
+ 				return;
+ 			}
++
++			if (isNonArrayObject(hookResult)) {
++				this.#applyBeforeRetryOptions(hookResult.options);
++			}
+ 		}
+ 
+ 		this.#throwIfTotalTimeoutExhausted();
+@@ -1280,6 +1283,27 @@ export class Ky {
+ 		return Math.max(0, this.#deadline - getCurrentTime());
+ 	}
+ 
++	// Omitted options keep their value, and `undefined` restores Ky's default. The changes apply to the next attempt and every later one.
++	#applyBeforeRetryOptions(options: unknown): void {
++		if (!isNonArrayObject(options)) {
++			throw new TypeError('The `options` returned from a `beforeRetry` hook must be an object');
++		}
++
++		for (const key of Object.keys(options)) {
++			if (!(beforeRetryOptionKeys as readonly string[]).includes(key)) {
++				throw new TypeError(`The \`${key}\` option cannot be changed from a \`beforeRetry\` hook`);
++			}
++		}
++
++		const mergedOptions = {...this.#options, ...options};
++		const updatedOptions = {...mergedOptions, ...withAttemptDefaults(mergedOptions)};
++		validateCallbackOptions(updatedOptions);
++		validateTimeoutOption(updatedOptions.timeout, 'timeout');
++
++		Object.assign(this.#options, updatedOptions);
++		this.#cachedNormalizedOptions = undefined;
++	}
++
+ 	#getNormalizedOptions(): NormalizedOptions {
+ 		if (!this.#cachedNormalizedOptions) {
+ 			// Exclude Ky-specific options that are not part of `RequestInit`.
+diff --git a/source/core/constants.ts b/source/core/constants.ts
+index b229abcc2db93b0553741d956070b511f029f9bb..4d881f6f485af60c378943516368acb961f8c0a6 100644
+--- a/source/core/constants.ts
++++ b/source/core/constants.ts
+@@ -262,6 +262,9 @@ const response = await api.get('https://example.com/api');
+ */
+ export const retry = (options?: ForceRetryOptions) => new RetryMarker(options);
+ 
++// Ky reads these again for every attempt, so a `beforeRetry` hook can change them without rebuilding the request.
++export const beforeRetryOptionKeys = ['onUploadProgress', 'onDownloadProgress', 'timeout', 'fetch', 'throwHttpErrors'] as const;
++
+ export const kyOptionKeys: KyOptionsRegistry = {
+ 	json: true,
+ 	parseJson: true,
+diff --git a/source/index.ts b/source/index.ts
+index 77ae3ede65a9875aced51ef7f08d5c2691a0cdd6..5507048e7fcc64c28ab5bbcbf2937238c2fff571 100644
+--- a/source/index.ts
++++ b/source/index.ts
+@@ -78,6 +78,7 @@ export type {
+ 	BeforeRequestState,
+ 	BeforeRetryHook,
+ 	BeforeRetryState,
++	BeforeRetryUpdate,
+ 	BeforeErrorHook,
+ 	BeforeErrorState,
+ 	AfterResponseHook,
+diff --git a/source/types/hooks.ts b/source/types/hooks.ts
+index ea0d136e85f557499d6fdd7bd474f9c833b61584..9c691cdf717a06ade91d12e109e454a3f81a6476 100644
+--- a/source/types/hooks.ts
++++ b/source/types/hooks.ts
+@@ -1,6 +1,6 @@
+-import {type stop, type RetryMarker} from '../core/constants.js';
++import {type stop, type RetryMarker, type beforeRetryOptionKeys} from '../core/constants.js';
+ import type {KyRequest, KyResponse} from '../index.js';
+-import type {InitOptions, NormalizedOptions} from './options.js';
++import type {InitOptions, NormalizedOptions, Options} from './options.js';
+ 
+ /**
+ This hook enables you to modify the options before they are used to construct the request. The hook function receives the mutable options object and can modify it in place. You could, for example, modify `searchParams`, `headers`, or `json` here. The `headers` option starts as a plain object with lowercase names, where a header removed with `undefined` keeps an `undefined` value.
+@@ -52,7 +52,29 @@ export type BeforeRetryState = {
+ 	retryCount: number;
+ };
+ 
+-export type BeforeRetryHook = (state: BeforeRetryState) => Request | Response | typeof stop | void | Promise<Request | Response | typeof stop | void>;
++/**
++The value a `beforeRetry` hook can return to change options for this retry and the ones after it.
++
++@example
++```
++import ky, {type BeforeRetryUpdate} from 'ky';
++
++const withoutUploadProgress = (): BeforeRetryUpdate => ({options: {onUploadProgress: undefined}});
++
++await ky.put(uploadUrl, {
++	body: file,
++	onUploadProgress: updateProgress,
++	hooks: {
++		beforeRetry: [withoutUploadProgress],
++	},
++});
++```
++*/
++export type BeforeRetryUpdate = {
++	options: Pick<Options, typeof beforeRetryOptionKeys[number]>;
++};
++
++export type BeforeRetryHook = (state: BeforeRetryState) => Request | Response | BeforeRetryUpdate | typeof stop | void | Promise<Request | Response | BeforeRetryUpdate | typeof stop | void>;
+ 
+ export type BeforeErrorState = {
+ 	request: KyRequest;
+@@ -183,6 +205,32 @@ export type Hooks = {
+ 
+ 	You can prevent Ky from retrying the request by throwing an error. Ky will not handle it in any way and the error will be propagated to the request initiator. The rest of the `beforeRetry` hooks will not be called in this case. Alternatively, you can return the [`ky.stop`](#kystop) symbol to do the same thing but without propagating an error (this has some limitations, see `ky.stop` docs for details).
+ 
++	**Changing options:**
++
++	Return `{options: {...}}` to change `onUploadProgress`, `onDownloadProgress`, `timeout`, `fetch`, or `throwHttpErrors` for this retry and the ones after it. Omitted options keep their value, and `undefined` restores Ky's default, not the value from `ky.create()` or `ky.extend()`. Any other option, or an invalid value, throws an error. The remaining `beforeRetry` hooks still run and see the new progress callbacks in `options`. The `options` a hook receives never include `timeout`, `fetch`, or `throwHttpErrors`.
++
++	For example, turn off upload progress after a network error. Upload progress needs a streamed request body, which Chromium only sends over HTTP/2 or HTTP/3, so the upload fails on an HTTP/1.1 connection. Only retry an upload when it is safe to send it again, since a network error does not tell whether the server got the request.
++
++	@example
++	```
++	import ky, {isNetworkError} from 'ky';
++
++	await ky.put(uploadUrl, {
++		body: file,
++		onUploadProgress: updateProgress,
++		retry: {limit: 1},
++		hooks: {
++			beforeRetry: [
++				({error}) => {
++					if (isNetworkError(error)) {
++						return {options: {onUploadProgress: undefined}};
++					}
++				}
++			]
++		}
++	});
++	```
++
+ 	**Modifying headers:**
+ 
+ 	@example
+diff --git a/source/types/options.ts b/source/types/options.ts
+index f7f8617eb0c94cd15ae641b4c5c1cbb2368cae40..f02094bb6747518c93fa951fa661eeafd9844da3 100644
+--- a/source/types/options.ts
++++ b/source/types/options.ts
+@@ -319,7 +319,7 @@ export type KyOptions = {
+ 	/**
+ 	Upload progress event handler.
+ 
+-	Note: Requires [request stream support](https://caniuse.com/wf-fetch-request-streams) and, in Chromium-based browsers, an HTTP/2 or HTTP/3 connection (streaming uploads over HTTP/1.1 fail with a network error, even over plain HTTP). This handler is silently ignored in unsupported environments and for requests with `keepalive: true` or `mode: 'no-cors'`, since they cannot use streaming request bodies.
++	Note: Requires [request stream support](https://caniuse.com/wf-fetch-request-streams) and, in Chromium-based browsers, an HTTP/2 or HTTP/3 connection (streaming uploads over HTTP/1.1 fail with a network error, even over plain HTTP). This handler is silently ignored in unsupported environments and for requests with `keepalive: true` or `mode: 'no-cors'`, since they cannot use streaming request bodies. If an upload fails over HTTP/1.1 in Chromium, you can retry it without upload progress by returning `{options: {onUploadProgress: undefined}}` from a [`beforeRetry`](#hooksbeforeretry) hook.
+ 
+ 	@param progress - Object containing upload progress information.
+ 	@param chunk - Data that was sent. When an empty request body stream completes, the callback receives an empty chunk.

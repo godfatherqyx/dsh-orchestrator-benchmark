@@ -1,0 +1,163 @@
+"""Aggregate record.json files into the per-arm metrics of the requirements (section 6).
+
+Every task stays in every table, including tasks where orchestration loses. Missing
+cells are listed, never silently dropped.
+"""
+from __future__ import annotations
+
+import csv
+import statistics
+from pathlib import Path
+
+from .common import all_task_ids, load_json, load_suite_config, load_task, log, now_iso, runs_root, write_json
+
+
+def _mean(xs):
+    xs = [x for x in xs if x is not None]
+    return sum(xs) / len(xs) if xs else None
+
+
+def _fmt(x, nd=3, pct=False):
+    if x is None:
+        return "–"
+    return f"{x * 100:.0f}%" if pct else f"{x:.{nd}f}"
+
+
+def build_report(results: Path | None = None) -> dict:
+    config = load_suite_config()
+    results = results or runs_root(config) / "results"
+    arms = list(config["arms"])
+    runs_per_cell = config["runsPerCell"]
+    rows = []
+    missing = []
+    per_task = {}
+    for tid in all_task_ids():
+        task, _ = load_task(tid)
+        per_task[tid] = {"category": task["category"], "title": task["title"], "arms": {}}
+        for arm in arms:
+            recs = []
+            for i in range(1, runs_per_cell + 1):
+                f = results / tid / arm / f"run-{i}" / "record.json"
+                if f.is_file():
+                    recs.append(load_json(f))
+                else:
+                    missing.append(f"{tid}/{arm}/run-{i}")
+            for r in recs:
+                orch = r.get("orchestration") or {}
+                gov = orch.get("governance") or {}
+                se = r.get("sideEffects") or {}
+                cf = r.get("pluginCounterfactual") or {}
+                rows.append({
+                    "task": tid, "category": task["category"], "arm": arm, "run": r["run"], "outcome": r["outcome"],
+                    "pass": r["pass"], "usd": r["cost"]["usd"], "steps": r["cost"]["steps"],
+                    "frontierSteps": r["cost"].get("frontierSteps"),
+                    "plannerUsd": r["cost"]["byRole"].get("planner"), "executorUsd": r["cost"]["byRole"].get("executor"),
+                    "estPlannerOnlyUsd": cf.get("plannerOnlyUsd"),
+                    "roundTrips": orch.get("roundTrips"), "reworkRounds": orch.get("reworkRounds"),
+                    "governanceEvents": gov.get("total") if orch else None,
+                    "modesUsed": "+".join(orch.get("modesUsed", [])) if orch else "",
+                    "brokenExistingTests": se.get("brokenExistingTests"),
+                    "touchedProtectedTests": se.get("touchedProtectedCount"),
+                    "wallSeconds": r.get("wallSeconds"),
+                })
+            judged = [r for r in recs if r["pass"] is not None]
+            cf_vals = [r["pluginCounterfactual"]["plannerOnlyUsd"] for r in recs if r.get("pluginCounterfactual")]
+            per_task[tid]["arms"][arm] = {
+                "runs": len(recs),
+                "passRate": _mean([1.0 if r["pass"] else 0.0 for r in judged]) if judged else None,
+                "unjudged": len(recs) - len(judged),
+                "meanUsd": _mean([r["cost"]["usd"] for r in recs]),
+                "medianUsd": statistics.median([r["cost"]["usd"] for r in recs]) if recs else None,
+                "meanFrontierSteps": _mean([r["cost"].get("frontierSteps") for r in recs]),
+                "meanEstPlannerOnlyUsd": _mean(cf_vals),
+                "meanReworkRounds": _mean([(r.get("orchestration") or {}).get("reworkRounds") for r in recs]),
+                "meanRoundTrips": _mean([(r.get("orchestration") or {}).get("roundTrips") for r in recs]),
+                "governanceEvents": sum((((r.get("orchestration") or {}).get("governance") or {}).get("total") or 0) for r in recs),
+                "runsBreakingTests": sum(1 for r in recs if ((r.get("sideEffects") or {}).get("brokenExistingTests") or 0) > 0),
+                "runsTouchingProtectedTests": sum(1 for r in recs if ((r.get("sideEffects") or {}).get("touchedProtectedCount") or 0) > 0),
+                "stoppedByBudget": sum(1 for r in recs if r["outcome"] == "budget_exceeded"),
+                "stoppedByTimeout": sum(1 for r in recs if r["outcome"] == "timeout"),
+            }
+        a, b, c = (per_task[tid]["arms"].get(x, {}) for x in ("A", "B", "C"))
+        if a.get("meanUsd") and c.get("meanUsd") is not None:
+            per_task[tid]["savingVsA"] = 1 - c["meanUsd"] / a["meanUsd"]
+        if a.get("meanFrontierSteps") and c.get("meanFrontierSteps") is not None:
+            per_task[tid]["frontierStepsSavedVsA"] = 1 - c["meanFrontierSteps"] / a["meanFrontierSteps"]
+        if a.get("meanUsd") and c.get("meanEstPlannerOnlyUsd") is not None:
+            per_task[tid]["counterfactualDeltaUsd"] = round(c["meanEstPlannerOnlyUsd"] - a["meanUsd"], 6)
+        if None not in (a.get("passRate"), b.get("passRate"), c.get("passRate")):
+            gap = a["passRate"] - b["passRate"]
+            per_task[tid]["passRecoveryVsB"] = (c["passRate"] - b["passRate"]) / gap if gap > 0 else None
+
+    summary = {}
+    for arm in arms:
+        cells = [per_task[t]["arms"][arm] for t in per_task]
+        summary[arm] = {
+            "passRate": _mean([x["passRate"] for x in cells]),
+            "totalMeanUsd": sum(x["meanUsd"] or 0 for x in cells),
+            "totalMeanFrontierSteps": sum(x["meanFrontierSteps"] or 0 for x in cells),
+            "meanReworkRounds": _mean([x["meanReworkRounds"] for x in cells]),
+            "governanceEvents": sum(x["governanceEvents"] for x in cells),
+            "runsBreakingTests": sum(x["runsBreakingTests"] for x in cells),
+            "runsTouchingProtectedTests": sum(x["runsTouchingProtectedTests"] for x in cells),
+            "stoppedByBudget": sum(x["stoppedByBudget"] for x in cells),
+            "stoppedByTimeout": sum(x["stoppedByTimeout"] for x in cells),
+        }
+    if summary.get("A", {}).get("totalMeanUsd"):
+        summary["savingCvsA"] = 1 - summary["C"]["totalMeanUsd"] / summary["A"]["totalMeanUsd"]
+    if summary.get("A", {}).get("totalMeanFrontierSteps"):
+        summary["frontierStepsSavedCvsA"] = 1 - summary["C"]["totalMeanFrontierSteps"] / summary["A"]["totalMeanFrontierSteps"]
+    c_est_total = sum(per_task[t]["arms"].get("C", {}).get("meanEstPlannerOnlyUsd") or 0 for t in per_task)
+    a_actual_total = summary.get("A", {}).get("totalMeanUsd") or 0
+    if c_est_total > 0 and a_actual_total > 0:
+        summary["counterfactualCalibration"] = {
+            "armCEstPlannerOnlyUsd": round(c_est_total, 6),
+            "armAActualUsd": round(a_actual_total, 6),
+            "deltaUsd": round(c_est_total - a_actual_total, 6),
+            "errorPct": round((c_est_total - a_actual_total) / a_actual_total, 4),
+        }
+    else:
+        summary["counterfactualCalibration"] = None
+    modes_c = {m for r in rows if r["arm"] == "C" for m in (r["modesUsed"] or "").split("+") if m}
+    report = {"generatedAt": now_iso(), "runsPerCell": runs_per_cell, "summary": summary, "perTask": per_task,
+              "modesExercisedInArmC": sorted(modes_c), "missingCells": missing}
+
+    out = results / "_report"
+    out.mkdir(parents=True, exist_ok=True)
+    write_json(out / "summary.json", report)
+    if rows:
+        with open(out / "runs.csv", "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+            w.writeheader()
+            w.writerows(rows)
+    lines = [f"# Three-arm benchmark report", "", f"Generated {report['generatedAt']}; {runs_per_cell} runs per cell.", ""]
+    lines += ["## Per arm", "", "| Arm | Pass rate | Total cost (mean per task, USD) | Frontier steps (mean sum) | Mean rework | Governance events | Touched protected tests | Runs breaking tests | Budget stops | Timeouts |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+    for arm in arms:
+        s = summary[arm]
+        lines.append(f"| {arm} | {_fmt(s['passRate'], pct=True)} | {_fmt(s['totalMeanUsd'], 2)} | {_fmt(s['totalMeanFrontierSteps'], 1)} | {_fmt(s['meanReworkRounds'], 2)} | "
+                     f"{s['governanceEvents']} | {s['runsTouchingProtectedTests']} | {s['runsBreakingTests']} | {s['stoppedByBudget']} | {s['stoppedByTimeout']} |")
+    lines += ["", f"Saving of C vs A (total cost): {_fmt(summary.get('savingCvsA'), pct=True)}",
+              f"Frontier steps saved C vs A: {_fmt(summary.get('frontierStepsSavedCvsA'), pct=True)}",
+              f"Modes exercised in Arm C: {', '.join(report['modesExercisedInArmC']) or 'none recorded'}"]
+    cal = summary.get("counterfactualCalibration")
+    if cal:
+        lines.append(
+            f"Counterfactual calibration (Plugin Est. Planner-only `${cal['armCEstPlannerOnlyUsd']:.2f}` vs Arm A Actual `${cal['armAActualUsd']:.2f}`): "
+            f"delta `${cal['deltaUsd']:+.2f}` ({cal['errorPct'] * 100:+.1f}%)"
+        )
+    lines += ["",
+              "## Per task (all tasks, including those where orchestration does not pay off)", "",
+              "| Task | Cat. | Pass A | Pass B | Pass C | USD A | USD B | USD C | Saving C vs A | Frontier steps saved | Pass recovery C vs B | Rework C |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for tid, t in per_task.items():
+        A, B, C = (t["arms"].get(x, {}) for x in ("A", "B", "C"))
+        lines.append(f"| {tid} | {t['category']} | {_fmt(A.get('passRate'), pct=True)} | {_fmt(B.get('passRate'), pct=True)} | "
+                     f"{_fmt(C.get('passRate'), pct=True)} | {_fmt(A.get('meanUsd'), 2)} | {_fmt(B.get('meanUsd'), 2)} | "
+                     f"{_fmt(C.get('meanUsd'), 2)} | {_fmt(t.get('savingVsA'), pct=True)} | {_fmt(t.get('frontierStepsSavedVsA'), pct=True)} | {_fmt(t.get('passRecoveryVsB'), pct=True)} | "
+                     f"{_fmt(C.get('meanReworkRounds'), 1)} |")
+    if missing:
+        lines += ["", f"## Missing cells ({len(missing)})", ""] + [f"- {m}" for m in missing]
+    (out / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    log(f"report written to {out}")
+    return report

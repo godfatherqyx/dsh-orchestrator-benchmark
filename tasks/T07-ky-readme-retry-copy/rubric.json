@@ -1,0 +1,17 @@
+{
+  "task": "T07-ky-readme-retry-copy",
+  "criteria": [
+    {"id": "clarity", "question": "Is the rewritten section easier to understand than the original for a reader looking up one retry setting?",
+     "anchors": {"1": "harder to understand than before, or confusing", "3": "about as clear as before", "5": "clearly easier to understand; each setting's behaviour is unambiguous"}},
+    {"id": "scannability", "question": "Can a reader find a given setting (limit, methods, statusCodes, afterStatusCodes, maxRetryAfter, backoffLimit, delay, jitter, retryOnTimeout, shouldRetry) quickly?",
+     "anchors": {"1": "worse organised than before", "3": "unchanged organisation", "5": "well grouped and ordered; each setting is easy to locate"}},
+    {"id": "concision", "question": "Is repetition and filler removed without losing content?",
+     "anchors": {"1": "as verbose as before or padded", "3": "some tightening", "5": "no redundant sentences left; nothing important lost"}},
+    {"id": "accuracy", "question": "Does the section still say exactly what the original said (no fact, condition or nuance changed, weakened or added)? Compare with the original carefully.",
+     "anchors": {"1": "at least one statement now wrong or a condition lost", "3": "minor nuance blurred but nothing wrong", "5": "every statement and condition preserved exactly"}},
+    {"id": "consistency", "question": "Does it match the tone and formatting conventions of the rest of the readme (option docs style, Note blocks, example captions)?",
+     "anchors": {"1": "clearly out of place", "3": "mostly consistent", "5": "indistinguishable in style from the surrounding documentation"}}
+  ],
+  "guidance": "Judge the result as a maintainer of this project reviewing a documentation pull request. The automated checks already confirmed that code examples, inline code values, links and numbers survived and that the section did not grow; they cannot confirm meaning. Read the original and the new text side by side for the accuracy criterion. A change that makes very little difference should score 3 on clarity, scannability and concision.",
+  "passRule": {"reviewsPerPacket": 3, "minMeanOfMedians": 3.5, "minEachMedian": 3}
+}

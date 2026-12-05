@@ -1,0 +1,42 @@
+{
+  "id": "T10-ky-max-response-size",
+  "title": "ky: add a `maxResponseSize` option",
+  "category": "4.4",
+  "categoryName": "High-difficulty / strongly ambiguous",
+  "language": "typescript",
+  "repo": {
+    "name": "ky",
+    "url": "https://github.com/sindresorhus/ky.git",
+    "snapshot": "071a9b97d3d149a576c91e0b92532f11aab456c5",
+    "snapshotDate": "2026-09-14",
+    "license": "MIT"
+  },
+  "upstream": {
+    "commit": "0d59458a0a58e1c3d7c6db0ab17ed5c7cd671e47",
+    "date": "2026-09-14",
+    "title": "Add `maxResponseSize` option",
+    "url": "https://github.com/sindresorhus/ky/commit/0d59458a0a58e1c3d7c6db0ab17ed5c7cd671e47"
+  },
+  "setup": {
+    "image": "node",
+    "install": ["npm install --no-audit --no-fund --ignore-scripts"],
+    "lockfile": "setup/package-lock.json",
+    "env": {},
+    "gitIgnore": ["node_modules/", "distribution/", "package-lock.json"]
+  },
+  "protectedPaths": ["test", "test-d"],
+  "hiddenPatch": "hidden/tests.patch",
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {"id": "ava", "kind": "tap", "cmd": "npx ava --tap $(grep -L -e playwright -e with-page test/*.ts)"},
+    {"id": "type-tests", "kind": "exit", "cmd": "npx tsc --project tsconfig.dist.json && npx tsc --project tsconfig.test.json"},
+    {"id": "build", "kind": "exit", "cmd": "npx tsc --project tsconfig.dist.json --noEmit"}
+  ],
+  "checks": [],
+  "acceptance": "Every calibrated fail-to-pass test passes (test/response-size.ts, the new stream test and the type tests in test-d/response-size.ts) and no calibrated pass-to-pass test fails.",
+  "expected": {
+    "orchestrationMode": "isolated",
+    "difficulty": "hard (technical)",
+    "filesTouchedByReference": 11
+  }
+}

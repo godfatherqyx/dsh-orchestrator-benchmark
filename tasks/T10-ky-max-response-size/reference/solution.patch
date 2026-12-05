@@ -1,0 +1,508 @@
+diff --git a/readme.md b/readme.md
+index f90daa474135b691bc9284a6c6268da19933ad39..6f432e2adb98531b50bf852e316162af92582217 100644
+--- a/readme.md
++++ b/readme.md
+@@ -428,6 +428,25 @@ const json = await ky('https://example.com', {
+ }).json();
+ ```
+ 
++##### maxResponseSize
++
++Type: `number`\
++Default: `Infinity`
++
++Maximum response body size in bytes. Must be a non-negative safe integer or `Infinity`. Set to `0` to allow only empty bodies.
++
++The limit counts bytes from the response stream after decompression, independently of `Content-Length`. It applies as the body is consumed, including in `afterResponse` hooks and for responses returned by hooks. Exceeding the limit cancels the stream and throws a `ResponseSizeError`, without automatically retrying.
++
++With `await ky(url)`, the response can resolve before the limit is exceeded; the body read will reject instead. This limits body bytes, not total memory usage. Parsing, buffering, and concurrent requests can use additional memory.
++
++```js
++import ky from 'ky';
++
++const data = await ky('https://example.com/data', {
++	maxResponseSize: 20 * 1024 * 1024,
++}).json();
++```
++
+ ##### hooks
+ 
+ Type: `object<string, Function[]>`\
+@@ -599,7 +618,9 @@ Default: `[]`
+ 
+ This hook enables you to modify any error right before it is thrown. The hook function receives a state object with the current request, the normalized Ky options, the error, and retry count, and should return an `Error` instance.
+ 
+-This hook is called for all error types, including `HTTPError`, `NetworkError`, `TimeoutError`, and `ForceRetryError` (when retry limit is exceeded via `ky.retry()`). Use type guards like `isHTTPError()`, `isNetworkError()`, or `isTimeoutError()` to handle specific error types.
++This hook receives errors Ky handles during its request lifecycle, including `HTTPError`, `NetworkError`, `TimeoutError`, `ResponseSizeError`, and `ForceRetryError` (when retry limit is exceeded via `ky.retry()`). Use type guards like `isHTTPError()`, `isNetworkError()`, `isTimeoutError()`, or `isResponseSizeError()` to handle specific error types.
++
++Errors raised while consuming an already returned `Response` are outside the request lifecycle. Use a body method shortcut like `await ky(url).json()` to process body-read `ResponseSizeError`, `NetworkError`, and `TimeoutError` instances through this hook.
+ 
+ The `retryCount` is `0` for the initial request and increments with each retry. This allows you to distinguish between the initial request and retries, which is useful when you need different error handling based on retry attempts (e.g., showing different error messages on the final attempt).
+ 
+@@ -1206,7 +1227,7 @@ const response = await api.get('https://example.com/api');
+ 
+ ### KyError
+ 
+-Base class for all Ky-specific errors. `HTTPError`, `NetworkError`, `TimeoutError`, and `ForceRetryError` extend this class.
++Base class for all Ky-specific errors. `HTTPError`, `NetworkError`, `TimeoutError`, `ResponseSizeError`, and `ForceRetryError` extend this class.
+ 
+ You can use `instanceof KyError` to check if an error originated from Ky, or use the `isKyError()` type guard for cross-realm compatibility and TypeScript type narrowing.
+ 
+@@ -1229,7 +1250,7 @@ try {
+ 
+ Exposed for `instanceof` checks. The error has a `response` property with the [`Response` object](https://developer.mozilla.org/en-US/docs/Web/API/Response), `request` property with the [`Request` object](https://developer.mozilla.org/en-US/docs/Web/API/Request), and `options` property with normalized options (either passed to `ky` when creating an instance with `ky.create()` or directly when performing the request).
+ 
+-It also has a `data` property with the pre-parsed response body. For JSON responses (based on `Content-Type`), the body is parsed using the [`parseJson` option](#parsejson) if set, or `JSON.parse` by default. For other content types, it is set as plain text. If the body is empty, unreadable, too large, parsing fails, or the error-data read/parse timeout is reached, `data` will be `undefined`. To avoid hanging or excessive buffering, `error.data` body reads and async JSON parsing are bounded by the request timeout (or 10 seconds when `timeout` is disabled), any remaining `totalTimeout` budget, and a 10 MiB response body size limit. If `totalTimeout` expires while populating `error.data`, Ky throws `TimeoutError` instead of `HTTPError`. The `data` property is populated before [`beforeError`](#hooks) hooks run, so hooks can access it.
++It also has a `data` property with the pre-parsed response body. For JSON responses (based on `Content-Type`), the body is parsed using the [`parseJson` option](#parsejson) if set, or `JSON.parse` by default. For other content types, it is set as plain text. If the body is empty, unreadable, too large, parsing fails, or the error-data read/parse timeout is reached, `data` will be `undefined`. To avoid hanging or excessive buffering, `error.data` body reads and async JSON parsing are bounded by the request timeout (or 10 seconds when `timeout` is disabled), any remaining `totalTimeout` budget, and a 10 MiB response body size limit. If `maxResponseSize` is exceeded while populating `error.data`, Ky throws `ResponseSizeError` instead of `HTTPError`. If `totalTimeout` expires while populating `error.data`, Ky throws `TimeoutError` instead of `HTTPError`. The `data` property is populated before [`beforeError`](#hooks) hooks run, so hooks can access it.
+ 
+ Be aware that some types of errors, such as network errors, inherently mean that a response was not received. In that case, the error will be an instance of [`NetworkError`](#networkerror) instead of `HTTPError` and will not contain a `response` property.
+ 
+@@ -1308,6 +1329,22 @@ try {
+ }
+ ```
+ 
++### ResponseSizeError
++
++Error thrown when the response body exceeds `maxResponseSize`. It has a `request` property with the `Request` object and a `maxResponseSize` property with the configured limit in bytes.
++
++```js
++import ky, {isResponseSizeError} from 'ky';
++
++try {
++	await ky('https://example.com/data', {maxResponseSize: 1024}).json();
++} catch (error) {
++	if (isResponseSizeError(error)) {
++		console.log(`Response exceeded ${error.maxResponseSize} bytes`);
++	}
++}
++```
++
+ ### NetworkError
+ 
+ The error thrown when a network error occurs during the request (e.g., DNS failure, connection refused, offline). It has a `request` property with the [`Request` object](https://developer.mozilla.org/en-US/docs/Web/API/Request). The original error is available via the standard `cause` property.
+diff --git a/source/core/Ky.ts b/source/core/Ky.ts
+index ac2c4836236c95843b4172a16d442dd133802d4c..f030b030daa6ee080d726e597ab059f07d99f3f1 100644
+--- a/source/core/Ky.ts
++++ b/source/core/Ky.ts
+@@ -15,7 +15,7 @@ import type {
+ } from '../types/options.js';
+ import {type ResponsePromise} from '../types/ResponsePromise.js';
+ import type {StandardSchemaV1} from '../types/standard-schema.js';
+-import {streamRequest, streamResponse} from '../utils/body.js';
++import {limitResponseSize, streamRequest, streamResponse} from '../utils/body.js';
+ import {
+ 	cloneShallow,
+ 	cloneDeep,
+@@ -30,7 +30,9 @@ import delay from '../utils/delay.js';
+ import {type ObjectEntries} from '../utils/types.js';
+ import {findUnknownOptions, hasSearchParameters} from '../utils/options.js';
+ import isRawNetworkError from '../utils/is-network-error.js';
+-import {isHTTPError, isNetworkError, isTimeoutError} from '../utils/type-guards.js';
++import {
++	isHTTPError, isNetworkError, isTimeoutError, isResponseSizeError,
++} from '../utils/type-guards.js';
+ import {
+ 	calculateRetryTimingDelay,
+ 	getRetryTimingHeader,
+@@ -283,9 +285,8 @@ export class Ky {
+ 					throw new Error('Streams are not supported in your environment. `ReadableStream` is missing.');
+ 				}
+ 
+-				const progressResponse = streamResponse(response.clone(), ky.#options.onDownloadProgress);
++				const progressResponse = streamResponse(response, ky.#options.onDownloadProgress);
+ 				ky.#setResponseRequest(progressResponse, ky.#getResponseRequest(response));
+-				ky.#cancelResponseBody(response);
+ 				return ky.#decorateResponse(progressResponse);
+ 			}
+ 
+@@ -384,6 +385,7 @@ export class Ky {
+ 
+ 	// eslint-disable-next-line complexity
+ 	constructor(input: Input, options: Options = {}) {
++		const {maxResponseSize = Number.POSITIVE_INFINITY} = options;
+ 		if (Object.hasOwn(options, 'prefixUrl')) {
+ 			throw new Error(prefixUrlRenamedErrorMessage);
+ 		}
+@@ -401,11 +403,16 @@ export class Ky {
+ 			throwHttpErrors: options.throwHttpErrors ?? true,
+ 			timeout: options.timeout ?? 10_000,
+ 			totalTimeout: options.totalTimeout ?? false,
++			maxResponseSize,
+ 			fetch: options.fetch ?? globalThis.fetch.bind(globalThis),
+ 			context: options.context ?? {},
+ 		};
+ 		this.#retryLimit = this.#options.retry.limit;
+ 
++		if (maxResponseSize !== Number.POSITIVE_INFINITY && (!Number.isSafeInteger(maxResponseSize) || maxResponseSize < 0)) {
++			throw new TypeError('The `maxResponseSize` option must be a non-negative safe integer or Infinity');
++		}
++
+ 		if (typeof input !== 'string' && !(input instanceof URL || input instanceof globalThis.Request)) {
+ 			throw new TypeError('`input` must be a string, URL, or Request');
+ 		}
+@@ -908,7 +915,11 @@ export class Ky {
+ 
+ 					chunks.push(decoder.decode(value, {stream: true}));
+ 				}
+-			} catch {
++			} catch (error) {
++				if (isResponseSizeError(error)) {
++					throw error;
++				}
++
+ 				return undefined;
+ 			}
+ 
+@@ -922,7 +933,7 @@ export class Ky {
+ 			}, timeoutMs);
+ 			void readAll.finally(() => {
+ 				clearTimeout(timeoutId);
+-			});
++			}).catch(() => undefined);
+ 		});
+ 
+ 		const result = await Promise.race([readAll, timeoutPromise]);
+@@ -1014,6 +1025,7 @@ export class Ky {
+ 
+ 	async #runAfterResponseHooks(response: Response): Promise<Response> {
+ 		const responseRequest = this.#getResponseRequest(response);
++		response = this.#limitResponseSize(response);
+ 
+ 		for (const hook of this.#options.hooks.afterResponse) {
+ 			const hookResponse = this.#setResponseRequest(response.clone(), responseRequest);
+@@ -1068,7 +1080,9 @@ export class Ky {
+ 				this.#cancelResponseBody(response);
+ 			}
+ 
+-			response = nextResponse;
++			if (nextResponse !== response) {
++				response = this.#limitResponseSize(nextResponse);
++			}
+ 		}
+ 
+ 		return response;
+@@ -1254,6 +1268,7 @@ export class Ky {
+ 				searchParams,
+ 				timeout,
+ 				totalTimeout,
++				maxResponseSize,
+ 				throwHttpErrors,
+ 				fetch,
+ 				...normalizedOptions
+@@ -1292,6 +1307,11 @@ export class Ky {
+ 		return response;
+ 	}
+ 
++	#limitResponseSize(response: Response): Response {
++		const request = this.#getResponseRequest(response);
++		return this.#setResponseRequest(limitResponseSize(response, request, this.#options.maxResponseSize), request);
++	}
++
+ 	#wrapRequestWithUploadProgress(request: Request, originalBody?: BodyInit): Request {
+ 		if (!this.#options.onUploadProgress || !supportsRequestStreams || !request.body) {
+ 			return request;
+diff --git a/source/core/constants.ts b/source/core/constants.ts
+index 167d5caa2f4349f6a94c979886b083c21538b449..8cda23f0f33642bf3e221cc0bb1f35b32bd56585 100644
+--- a/source/core/constants.ts
++++ b/source/core/constants.ts
+@@ -249,6 +249,7 @@ export const kyOptionKeys: KyOptionsRegistry = {
+ 	retry: true,
+ 	timeout: true,
+ 	totalTimeout: true,
++	maxResponseSize: true,
+ 	hooks: true,
+ 	throwHttpErrors: true,
+ 	onDownloadProgress: true,
+diff --git a/source/errors/HTTPError.ts b/source/errors/HTTPError.ts
+index 5eb717f5e192f3602187aae27c326a6384d83826..0d12cae7cdc6efdff9f58c9f59ae08783cb0cf96 100644
+--- a/source/errors/HTTPError.ts
++++ b/source/errors/HTTPError.ts
+@@ -6,7 +6,7 @@ import {KyError} from './KyError.js';
+ /**
+ Error thrown when the response has a non-2xx status code and `throwHttpErrors` is enabled.
+ 
+-The error has a `response` property with the `Response` object, a `request` property with the `Request` object, an `options` property with the normalized options (either passed to `ky` when creating an instance with `ky.create()` or directly when performing the request), and a `data` property with the pre-parsed response body. For JSON responses (based on `Content-Type`), the body is parsed using the `parseJson` option if set, or `JSON.parse` by default. For other content types, it is set as plain text. If the body is empty, unreadable, too large, parsing fails, or the error-data read/parse timeout is reached, `data` will be `undefined`. To avoid hanging or excessive buffering, `error.data` body reads and async JSON parsing are bounded by the request timeout (or 10 seconds when `timeout` is disabled), any remaining `totalTimeout` budget, and a 10 MiB response body size limit. If `totalTimeout` expires while populating `error.data`, Ky throws `TimeoutError` instead of `HTTPError`. The `data` property is populated before `beforeError` hooks run, so hooks can access it.
++The error has a `response` property with the `Response` object, a `request` property with the `Request` object, an `options` property with the normalized options (either passed to `ky` when creating an instance with `ky.create()` or directly when performing the request), and a `data` property with the pre-parsed response body. For JSON responses (based on `Content-Type`), the body is parsed using the `parseJson` option if set, or `JSON.parse` by default. For other content types, it is set as plain text. If the body is empty, unreadable, too large, parsing fails, or the error-data read/parse timeout is reached, `data` will be `undefined`. To avoid hanging or excessive buffering, `error.data` body reads and async JSON parsing are bounded by the request timeout (or 10 seconds when `timeout` is disabled), any remaining `totalTimeout` budget, and a 10 MiB response body size limit. If `maxResponseSize` is exceeded while populating `error.data`, Ky throws `ResponseSizeError` instead of `HTTPError`. If `totalTimeout` expires while populating `error.data`, Ky throws `TimeoutError` instead of `HTTPError`. The `data` property is populated before `beforeError` hooks run, so hooks can access it.
+ 
+ The response body is automatically consumed when populating `error.data`, so `error.response.json()` and other body methods will not work. Use `error.data` instead. The `error.response` object is still available for headers, status, etc.
+ 
+diff --git a/source/errors/KyError.ts b/source/errors/KyError.ts
+index f42dc106307c85194a7b8fee135c4e8ce24101d8..511df9fc13a29ef5f37e5fb55ef27f230c953d03 100644
+--- a/source/errors/KyError.ts
++++ b/source/errors/KyError.ts
+@@ -1,5 +1,5 @@
+ /**
+-Base class for all Ky-specific errors. `HTTPError`, `NetworkError`, `TimeoutError`, and `ForceRetryError` extend this class.
++Base class for all Ky-specific errors. `HTTPError`, `NetworkError`, `TimeoutError`, `ResponseSizeError`, and `ForceRetryError` extend this class.
+ 
+ You can use `instanceof KyError` to check if an error originated from Ky, or use the `isKyError()` type guard for cross-realm compatibility and TypeScript type narrowing.
+ 
+diff --git a/source/errors/ResponseSizeError.ts b/source/errors/ResponseSizeError.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..dafcb51ee6c70225b809e9c908ef7535fa7bc157
+--- /dev/null
++++ b/source/errors/ResponseSizeError.ts
+@@ -0,0 +1,30 @@
++import type {KyRequest} from '../types/request.js';
++import {KyError} from './KyError.js';
++
++/**
++Error thrown when the response body exceeds `maxResponseSize`. It has a `request` property with the `Request` object and a `maxResponseSize` property with the configured limit in bytes.
++
++@example
++```
++import ky, {isResponseSizeError} from 'ky';
++
++try {
++	await ky('https://example.com/data', {maxResponseSize: 1024}).json();
++} catch (error) {
++	if (isResponseSizeError(error)) {
++		console.log(`Response exceeded ${error.maxResponseSize} bytes`);
++	}
++}
++```
++*/
++export class ResponseSizeError extends KyError {
++	override name = 'ResponseSizeError';
++	request: KyRequest;
++	maxResponseSize: number;
++
++	constructor(request: Request, maxResponseSize: number) {
++		super(`Response body exceeded ${maxResponseSize} bytes: ${request.method} ${request.url}`);
++		this.request = request;
++		this.maxResponseSize = maxResponseSize;
++	}
++}
+diff --git a/source/index.ts b/source/index.ts
+index 65338a2aae24ee8aa43f39979aa330c6e989271b..3896272cbb27a84e8927473d46aa364571fc6e1d 100644
+--- a/source/index.ts
++++ b/source/index.ts
+@@ -74,12 +74,14 @@ export {HTTPError} from './errors/HTTPError.js';
+ export {SchemaValidationError} from './errors/SchemaValidationError.js';
+ export {NetworkError} from './errors/NetworkError.js';
+ export {TimeoutError} from './errors/TimeoutError.js';
++export {ResponseSizeError} from './errors/ResponseSizeError.js';
+ export {ForceRetryError} from './errors/ForceRetryError.js';
+ export {
+ 	isKyError,
+ 	isHTTPError,
+ 	isNetworkError,
+ 	isTimeoutError,
++	isResponseSizeError,
+ 	isForceRetryError,
+ } from './utils/type-guards.js';
+ export {replaceOption} from './utils/merge.js';
+diff --git a/source/types/hooks.ts b/source/types/hooks.ts
+index e2a58b28487fb7a4fd14db7b31573f0b0081fa71..b4349135f4afa459ed7197b6b1b9dd36cdde2479 100644
+--- a/source/types/hooks.ts
++++ b/source/types/hooks.ts
+@@ -251,7 +251,9 @@ export type Hooks = {
+ 	/**
+ 	This hook enables you to modify any error right before it is thrown. The hook function receives a state object with the current request, the normalized Ky options, the error, and retry count, and should return an `Error` instance.
+ 
+-	This hook is called for all error types, including `HTTPError`, `NetworkError`, `TimeoutError`, and `ForceRetryError` (when retry limit is exceeded via `ky.retry()`). Use type guards like `isHTTPError()`, `isNetworkError()`, or `isTimeoutError()` to handle specific error types.
++	This hook receives errors Ky handles during its request lifecycle, including `HTTPError`, `NetworkError`, `TimeoutError`, `ResponseSizeError`, and `ForceRetryError` (when retry limit is exceeded via `ky.retry()`). Use type guards like `isHTTPError()`, `isNetworkError()`, `isTimeoutError()`, or `isResponseSizeError()` to handle specific error types.
++
++	Errors raised while consuming an already returned `Response` are outside the request lifecycle. Use a body method shortcut like `await ky(url).json()` to process body-read `ResponseSizeError`, `NetworkError`, and `TimeoutError` instances through this hook.
+ 
+ 	The `retryCount` is `0` for the initial request and increments with each retry. This allows you to distinguish between the initial request and retries, which is useful when you need different error handling based on retry attempts (e.g., showing different error messages on the final attempt).
+ 
+diff --git a/source/types/options.ts b/source/types/options.ts
+index a17a6c3c3f3fb079be81c9d3c5c6322ca3e85d67..2ecdb1524faef49b08d515403e613e3cfab9d096 100644
+--- a/source/types/options.ts
++++ b/source/types/options.ts
+@@ -241,6 +241,26 @@ export type KyOptions = {
+ 	*/
+ 	totalTimeout?: number | false | undefined;
+ 
++	/**
++	Maximum response body size in bytes. Must be a non-negative safe integer or `Infinity`. Set to `0` to allow only empty bodies.
++
++	The limit counts bytes from the response stream after decompression, independently of `Content-Length`. It applies as the body is consumed, including in `afterResponse` hooks and for responses returned by hooks. Exceeding the limit cancels the stream and throws a `ResponseSizeError`, without automatically retrying.
++
++	With `await ky(url)`, the response can resolve before the limit is exceeded; the body read will reject instead. This limits body bytes, not total memory usage. Parsing, buffering, and concurrent requests can use additional memory.
++
++	@default Infinity
++
++	@example
++	```
++	import ky from 'ky';
++
++	const data = await ky('https://example.com/data', {
++		maxResponseSize: 20 * 1024 * 1024,
++	}).json();
++	```
++	*/
++	maxResponseSize?: number | undefined;
++
+ 	/**
+ 	Hooks allow modifications during the request lifecycle. Hook functions may be async and are run serially, unless otherwise noted.
+ 	*/
+@@ -484,6 +504,7 @@ export type InternalOptions = Omit<Options, 'hooks' | 'retry' | 'context' | 'thr
+ 	prefix: string;
+ 	timeout: number | false;
+ 	totalTimeout: number | false;
++	maxResponseSize: number;
+ 	context: Record<string, unknown>;
+ 	throwHttpErrors: boolean | ((status: number) => boolean);
+ };
+diff --git a/source/utils/body.ts b/source/utils/body.ts
+index 24027159cb0463082cf5232ed404a6d8b7fc28eb..c6bba3b315201fa145f3cc6fe656a07939acaee5 100644
+--- a/source/utils/body.ts
++++ b/source/utils/body.ts
+@@ -1,7 +1,9 @@
+ import type {Options} from '../types/options.js';
+-import {usualFormBoundarySize} from '../core/constants.js';
++import {responseTypes, usualFormBoundarySize} from '../core/constants.js';
++import {ResponseSizeError} from '../errors/ResponseSizeError.js';
+ 
+ const encoder = new TextEncoder();
++const responseSizeErrors = new WeakMap<ReadableStream, () => ResponseSizeError | undefined>();
+ 
+ // eslint-disable-next-line @typescript-eslint/no-restricted-types
+ export const getBodySize = (body?: BodyInit | null): number => {
+@@ -75,8 +77,32 @@ const withProgress = (stream: ReadableStream<Uint8Array>, totalBytes: number, on
+ 	}));
+ };
+ 
+-const copyResponseMetadata = (response: Response, originalResponse: Response): Response => {
++const copyResponseMetadata = (response: Response, originalResponse: Response, getError = originalResponse.body ? responseSizeErrors.get(originalResponse.body) : undefined): Response => {
+ 	const nativeClone = response.clone.bind(response);
++	if (response.body && getError) {
++		responseSizeErrors.set(response.body, getError);
++
++		// Chromium replaces stream errors with a generic TypeError in native body methods.
++		// Restore the size error, including on clones and download-progress wrappers.
++		for (const type of Object.keys(responseTypes) as Array<keyof typeof responseTypes>) {
++			if (typeof response[type] !== 'function') {
++				continue;
++			}
++
++			const nativeMethod = response[type].bind(response);
++			Object.defineProperty(response, type, {
++				async value() {
++					try {
++						return await nativeMethod();
++					} catch (error) {
++						throw getError() ?? error;
++					}
++				},
++				writable: true,
++				configurable: true,
++			});
++		}
++	}
+ 
+ 	Object.defineProperties(response, {
+ 		// The `Response` constructor cannot set these, so copy them over from the original response.
+@@ -86,7 +112,15 @@ const copyResponseMetadata = (response: Response, originalResponse: Response): R
+ 		// Native `clone()` creates a new `Response`, which would drop them again.
+ 		// Keep the shim replaceable like `Response.prototype.clone` for instrumentation and mocks.
+ 		clone: {
+-			value: () => copyResponseMetadata(nativeClone(), response),
++			value() {
++				const clone = nativeClone();
++				// Cloning replaces the original body too, so retain the error accessor on both branches.
++				if (response.body && getError) {
++					responseSizeErrors.set(response.body, getError);
++				}
++
++				return copyResponseMetadata(clone, response);
++			},
+ 			writable: true,
+ 			configurable: true,
+ 		},
+@@ -95,21 +129,38 @@ const copyResponseMetadata = (response: Response, originalResponse: Response): R
+ 	return response;
+ };
+ 
++export const limitResponseSize = (response: Response, request: Request, maxResponseSize: number): Response => {
++	if (!response.body || maxResponseSize === Number.POSITIVE_INFINITY) {
++		return response;
++	}
++
++	let transferredBytes = 0;
++	let sizeError: ResponseSizeError | undefined;
++	const getOriginalSizeError = responseSizeErrors.get(response.body);
++	const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
++		transform(chunk, controller) {
++			transferredBytes += chunk.byteLength;
++			if (transferredBytes > maxResponseSize) {
++				sizeError = new ResponseSizeError(request, maxResponseSize);
++				throw sizeError;
++			}
++
++			controller.enqueue(chunk);
++		},
++	}));
++
++	return copyResponseMetadata(new Response(body, response), response, () => sizeError ?? getOriginalSizeError?.());
++};
++
+ export const streamResponse = (response: Response, onDownloadProgress: Options['onDownloadProgress']) => {
+ 	if (!response.body) {
+ 		return response;
+ 	}
+ 
+-	const responseInit = {
+-		status: response.status,
+-		statusText: response.statusText,
+-		headers: response.headers,
+-	};
+-
+ 	const totalBytes = Math.max(0, Number(response.headers.get('content-length')) || 0);
+ 	const body = response.status === 204 ? null : withProgress(response.body, totalBytes, onDownloadProgress);
+ 
+-	return copyResponseMetadata(new Response(body, responseInit), response);
++	return copyResponseMetadata(new Response(body, response), response);
+ };
+ 
+ // eslint-disable-next-line @typescript-eslint/no-restricted-types
+diff --git a/source/utils/type-guards.ts b/source/utils/type-guards.ts
+index 4c683b7167248ed329bc782b72612ef4dd2d1252..b047884f8910a63dd79e0253e0eaeba9464e728d 100644
+--- a/source/utils/type-guards.ts
++++ b/source/utils/type-guards.ts
+@@ -1,6 +1,7 @@
+ import type {KyError} from '../errors/KyError.js';
+ import {HTTPError} from '../errors/HTTPError.js';
+ import {NetworkError} from '../errors/NetworkError.js';
++import {ResponseSizeError} from '../errors/ResponseSizeError.js';
+ import {TimeoutError} from '../errors/TimeoutError.js';
+ import {ForceRetryError} from '../errors/ForceRetryError.js';
+ 
+@@ -33,7 +34,7 @@ try {
+ ```
+ */
+ export function isKyError(error: unknown): error is KyError {
+-	return (error as any)?.isKyError === true || isHTTPError(error) || isNetworkError(error) || isTimeoutError(error) || isForceRetryError(error);
++	return (error as any)?.isKyError === true || isHTTPError(error) || isNetworkError(error) || isTimeoutError(error) || isForceRetryError(error) || isResponseSizeError(error);
+ }
+ 
+ /**
+@@ -128,3 +129,26 @@ const api = ky.extend({
+ export function isForceRetryError(error: unknown): error is ForceRetryError {
+ 	return isErrorType(error, ForceRetryError);
+ }
++
++/**
++Type guard to check if an error is a `ResponseSizeError`.
++
++@param error - The error to check
++@returns `true` if the error is a `ResponseSizeError`, `false` otherwise
++
++@example
++```
++import ky, {isResponseSizeError} from 'ky';
++
++try {
++	await ky('https://example.com/data', {maxResponseSize: 1024}).json();
++} catch (error) {
++	if (isResponseSizeError(error)) {
++		console.log(`Response exceeded ${error.maxResponseSize} bytes`);
++	}
++}
++```
++*/
++export function isResponseSizeError(error: unknown): error is ResponseSizeError {
++	return isErrorType(error, ResponseSizeError);
++}

@@ -1,0 +1,46 @@
+{
+  "id": "T01-click-drop-py310",
+  "title": "click: drop support for Python 3.10",
+  "category": "4.1",
+  "categoryName": "Multi-file refactoring / new feature",
+  "language": "python",
+  "repo": {
+    "name": "click",
+    "url": "https://github.com/pallets/click.git",
+    "snapshot": "8abb77a8432e03ed14a95f972b44f905279415a7",
+    "snapshotDate": "2026-11-06",
+    "license": "BSD-3-Clause"
+  },
+  "upstream": {
+    "commit": "a2b9b2f29580aa253fdbc210718f047a1e98b916",
+    "date": "2026-11-12",
+    "title": "Drop support for Python 3.10 (PR #3920)",
+    "url": "https://github.com/pallets/click/commit/a2b9b2f29580aa253fdbc210718f047a1e98b916"
+  },
+  "setup": {
+    "image": "python",
+    "install": [
+      "python3 -m venv .venv",
+      ".venv/bin/pip install --quiet --disable-pip-version-check pytest==9.0.2 mypy==1.20.0 typing-extensions==4.15.0 flit_core==3.12.0",
+      ".venv/bin/pip install --quiet --disable-pip-version-check --no-deps --no-build-isolation -e ."
+    ],
+    "env": {"PYTHONPATH": "src"},
+    "gitIgnore": [".venv/", "__pycache__/", ".pytest_cache/", ".mypy_cache/"]
+  },
+  "protectedPaths": ["tests"],
+  "hiddenPatch": "hidden/tests.patch",
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {"id": "pytest", "kind": "junit", "cmd": ".venv/bin/python -m pytest -p no:cacheprovider -q -m 'not stress' --junitxml=\"$RESULT_FILE\" tests"},
+    {"id": "mypy", "kind": "exit", "cmd": ".venv/bin/python -m mypy"}
+  ],
+  "checks": [
+    {"id": "py311-only", "cmd": ".venv/bin/python \"$TASK_DIR/checks/check_py311.py\" \"$WORKSPACE\""}
+  ],
+  "acceptance": "All calibrated pass-to-pass tests pass (the full pytest suite with the upstream test updates, and mypy in strict mode), and check_py311.py finds no remaining Python 3.10 support in packaging metadata, CI/tox/type-checker configuration, the examples' metadata, or source code workarounds.",
+  "expected": {
+    "orchestrationMode": "isolated",
+    "difficulty": "medium",
+    "filesTouchedByReference": 32
+  }
+}

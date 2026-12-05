@@ -1,0 +1,17 @@
+{
+  "task": "T08-commander-suggest-naming",
+  "criteria": [
+    {"id": "naming", "question": "Do the identifiers now say what they hold or do (for example the distance matrix, the two strings, loop indices where it helps)?",
+     "anchors": {"1": "names are worse or misleading", "3": "about as clear as before", "5": "every name is clear and accurate; nothing cryptic remains"}},
+    {"id": "readability", "question": "Is the control flow and intent easier to follow on a first read (structure, comments, helper boundaries)?",
+     "anchors": {"1": "harder to follow", "3": "no real difference", "5": "clearly easier to follow; comments explain why, not just what"}},
+    {"id": "restraint", "question": "Is the change proportionate to a cleanup (no gratuitous rewrite, no new abstractions without benefit, algorithm kept)?",
+     "anchors": {"1": "a rewrite or churn that a maintainer would reject", "3": "some unnecessary churn", "5": "every change earns its place"}},
+    {"id": "comments", "question": "Are comments accurate and useful (including the reference to the optimal string alignment distance)?",
+     "anchors": {"1": "comments wrong or misleading", "3": "adequate", "5": "accurate, concise, and helpful to a new reader"}},
+    {"id": "consistency", "question": "Does the file match the style of the rest of commander's lib/ (JSDoc, naming conventions, formatting)?",
+     "anchors": {"1": "out of place", "3": "mostly consistent", "5": "indistinguishable from the surrounding code"}}
+  ],
+  "guidance": "Judge as a commander.js maintainer reviewing a refactoring pull request. Behaviour equivalence, lint, formatting, tests and the scope limit were checked automatically, so focus on whether the code is genuinely easier to read. A change that only renames one or two variables should score around 3.",
+  "passRule": {"reviewsPerPacket": 3, "minMeanOfMedians": 3.5, "minEachMedian": 3}
+}

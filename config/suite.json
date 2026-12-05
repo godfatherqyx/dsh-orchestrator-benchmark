@@ -1,0 +1,115 @@
+{
+  "_comment": "One shared configuration for all arms. Fill the REPLACE_ME fields, then freeze this file (its hash goes into every run record). Arms differ ONLY in the fields under arms.*.",
+  "suiteVersion": "1.0.0",
+  "pluginVersion": "dsh-orchestrator 0.8.2 (commit eefda97)",
+  "runsPerCell": 3,
+  "models": {
+    "flagship": {
+      "provider": "REPLACE_ME",
+      "model": "REPLACE_ME",
+      "reasoningEffort": "",
+      "_note": "Must have an entry in config/pricing.json."
+    },
+    "cheap": {
+      "provider": "REPLACE_ME",
+      "model": "REPLACE_ME",
+      "reasoningEffort": "",
+      "_note": "Must have an entry in config/pricing.json. For a free model, price it at 0 and set its quota fields if quota is what you want to report."
+    }
+  },
+  "arms": {
+    "A": {
+      "label": "Baseline A: flagship end to end",
+      "orchestrated": false,
+      "models": {
+        "session": "flagship"
+      },
+      "dshSessionModel": "flagship",
+      "pluginGlobalConfig": {
+        "defaultEnabled": false
+      }
+    },
+    "B": {
+      "label": "Baseline B: cheap/free model end to end",
+      "orchestrated": false,
+      "models": {
+        "session": "cheap"
+      },
+      "dshSessionModel": "cheap",
+      "pluginGlobalConfig": {
+        "defaultEnabled": false
+      }
+    },
+    "C": {
+      "label": "Arm C: DSH-Orchestrator, flagship Planner + cheap/free Executor",
+      "orchestrated": true,
+      "models": {
+        "planner": "flagship",
+        "executor": "cheap"
+      },
+      "dshSessionModel": "flagship",
+      "pluginGlobalConfig": {
+        "defaultEnabled": true,
+        "plannerProvider": "<models.flagship.provider>",
+        "plannerModel": "<models.flagship.model>",
+        "plannerReasoningEffort": "<models.flagship.reasoningEffort>",
+        "executorProvider": "<models.cheap.provider>",
+        "executorModel": "<models.cheap.model>",
+        "executorReasoningEffort": "<models.cheap.reasoningEffort>",
+        "executionMode": "auto",
+        "maxParallelWorkers": 3,
+        "finalReview": "smart",
+        "reviewEverySteps": 0,
+        "requireUserApproval": false,
+        "enforceReadOnlyInPlan": true,
+        "blockShellInPlan": false,
+        "maxHandoffsPerTurn": 20,
+        "compactBeforePlannerTokens": 120000,
+        "failoverConsecutiveErrors": 3,
+        "billingMode": "api",
+        "sessionBudgetUsd": 0,
+        "sessionBudgetPlannerSteps": 0,
+        "reviewerProvider": "",
+        "reviewerModel": "",
+        "fallbackExecutorProvider": "",
+        "fallbackExecutorModel": "",
+        "_notes": [
+          "Plugin defaults except: requireUserApproval false (no human in the loop), billingMode api (display only), budgets 0 (the benchmark enforces one identical cap for every arm), no Reviewer and no fallback Executor (no third model).",
+          "executionMode auto lets the Planner choose inline, isolated or self; that choice is part of what is measured."
+        ]
+      }
+    }
+  },
+  "budget": {
+    "perTaskUsd": 10.0,
+    "totalUsd": 0,
+    "_note": "Identical per-task cap for all arms, enforced by `bench.py meter` from the same pricing.json. Set it after a pilot to about 3x the median Arm A cost of the most expensive task, so the cap rarely truncates the quality ceiling. totalUsd 0 = no overall cap; stop the campaign manually if spend exceeds plan."
+  },
+  "timeouts": {
+    "perTaskMinutes": 60,
+    "verifyMinutes": 20,
+    "_note": "Wall-clock limit per run, identical for all arms. A run hitting the limit is stopped and verified as it was left."
+  },
+  "environment": {
+    "mode": "docker",
+    "images": {
+      "python": "python:3.11-slim-bookworm",
+      "node": "node:22-bookworm-slim"
+    },
+    "requiredTools": [
+      "git",
+      "python3 >= 3.11",
+      "node 22",
+      "npm"
+    ],
+    "concurrency": {
+      "maxParallelCells": 1,
+      "_note": "Run cells one at a time against one plugin storage dir, or give each concurrent cell its own DSH process and storageDir. Interleave arms task by task in a randomized order (docs/PROTOCOL.md) so provider-side drift hits all arms alike."
+    }
+  },
+  "paths": {
+    "runsRoot": "runs",
+    "pluginStorageDir": "~/.dsh/storages/dsh-orchestrator",
+    "_note": "pluginStorageDir must match the plugin's storageDir setting (default $DSH_HOME/storages/dsh-orchestrator)."
+  }
+}

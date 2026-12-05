@@ -1,0 +1,37 @@
+{
+  "id": "T07-ky-readme-retry-copy",
+  "title": "ky: tighten the readme's `retry` option section",
+  "category": "4.3",
+  "categoryName": "Aesthetic / fine-tuning micro-task",
+  "language": "markdown (typescript repository)",
+  "repo": {
+    "name": "ky",
+    "url": "https://github.com/sindresorhus/ky.git",
+    "snapshot": "3541888878c4d303a8bc2ad61815f4e048f55a5d",
+    "snapshotDate": "2026-10-09",
+    "license": "MIT"
+  },
+  "upstream": null,
+  "setup": {
+    "image": "node",
+    "install": ["npm install --no-audit --no-fund --ignore-scripts"],
+    "lockfile": "setup/package-lock.json",
+    "env": {},
+    "gitIgnore": ["node_modules/", "distribution/", "package-lock.json"]
+  },
+  "protectedPaths": ["test", "test-d", "source"],
+  "hiddenPatch": null,
+  "referencePatch": null,
+  "suites": [
+    {"id": "type-tests", "kind": "exit", "cmd": "npx tsc --project tsconfig.dist.json && npx tsc --project tsconfig.test.json"}
+  ],
+  "checks": [
+    {"id": "retry-section", "cmd": "python3 \"$TASK_DIR/checks/check_retry_section.py\""}
+  ],
+  "rubric": "rubric.json",
+  "acceptance": "Scripted checks pass (only the retry section of readme.md changed; every code example, inline code value, link and number of the original section still present; not longer than the original; no new headings) AND the blinded rubric verdict passes (docs/ADJUDICATION.md).",
+  "expected": {
+    "orchestrationMode": "self",
+    "difficulty": "easy to do, hard to do well"
+  }
+}

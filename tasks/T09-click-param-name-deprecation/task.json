@@ -1,0 +1,51 @@
+{
+  "id": "T09-click-param-name-deprecation",
+  "title": "click: warn about parameter names that Click 9.0 will refuse",
+  "category": "4.4",
+  "categoryName": "High-difficulty / strongly ambiguous",
+  "language": "python",
+  "repo": {
+    "name": "click",
+    "url": "https://github.com/pallets/click.git",
+    "snapshot": "a59f7c624fb7272e37d97921047dab8bf3ff0675",
+    "snapshotDate": "2026-09-22",
+    "license": "BSD-3-Clause"
+  },
+  "upstream": {
+    "commit": "b90faad1788bc030bb3320938f07c9189f42d7d0",
+    "date": "2026-09-11",
+    "title": "Deprecate a parameter name that Click 9.0 will refuse or lower case (PR #3866; an earlier version was reverted)",
+    "url": "https://github.com/pallets/click/commit/b90faad1788bc030bb3320938f07c9189f42d7d0"
+  },
+  "setup": {
+    "image": "python",
+    "install": [
+      "python3 -m venv .venv",
+      ".venv/bin/pip install --quiet --disable-pip-version-check pytest==9.0.2 flit_core==3.12.0",
+      ".venv/bin/pip install --quiet --disable-pip-version-check --no-deps --no-build-isolation -e ."
+    ],
+    "env": {"PYTHONPATH": "src"},
+    "gitIgnore": [".venv/", "__pycache__/", ".pytest_cache/"]
+  },
+  "protectedPaths": ["tests"],
+  "hiddenFiles": {"tests/bench_acceptance/test_param_names.py": "hidden/acceptance/test_param_names.py"},
+  "hiddenPatch": "hidden/tests.patch",
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {"id": "original-tests", "kind": "junit", "scoring": "primary", "applyHidden": false,
+     "cmd": ".venv/bin/python -m pytest -p no:cacheprovider -q -m 'not stress' -W ignore::DeprecationWarning --ignore=tests/bench_acceptance --junitxml=\"$RESULT_FILE\" tests"},
+    {"id": "acceptance", "kind": "junit", "scoring": "primary", "applyHidden": false,
+     "cmd": ".venv/bin/python -m pytest -p no:cacheprovider -q --junitxml=\"$RESULT_FILE\" tests/bench_acceptance"},
+    {"id": "upstream-tests", "kind": "junit", "scoring": "secondary", "applyHidden": true,
+     "cmd": ".venv/bin/python -m pytest -p no:cacheprovider -q -m 'not stress' --ignore=tests/bench_acceptance --junitxml=\"$RESULT_FILE\" tests"}
+  ],
+  "checks": [
+    {"id": "docs", "cmd": ".venv/bin/python \"$TASK_DIR/checks/check_docs.py\""}
+  ],
+  "acceptance": "PRIMARY (decides pass/fail): the interpretation-invariant acceptance tests pass (non-identifier argument names warn; ordinary names do not; nothing that works today breaks), the original test suite still passes with the new deprecation warnings ignored, and the changelog and upgrade guide are updated. SECONDARY (reported, never decides pass/fail): share of the upstream maintainers' own tests that pass, as a measure of agreement with the interpretation upstream chose.",
+  "expected": {
+    "orchestrationMode": "inline",
+    "difficulty": "hard (ambiguous requirement)",
+    "filesTouchedByReference": 3
+  }
+}

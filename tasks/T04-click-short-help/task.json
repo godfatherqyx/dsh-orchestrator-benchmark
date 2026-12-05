@@ -1,0 +1,45 @@
+{
+  "id": "T04-click-short-help",
+  "title": "click: command short help stops at abbreviations such as 'vs.'",
+  "category": "4.2",
+  "categoryName": "Bug fix with real unit tests",
+  "language": "python",
+  "repo": {
+    "name": "click",
+    "url": "https://github.com/pallets/click.git",
+    "snapshot": "6d5bac5c712195cbfa9666ba0ecbf0573cdea356",
+    "snapshotDate": "2026-09-10",
+    "license": "BSD-3-Clause"
+  },
+  "upstream": {
+    "commit": "f67c2bb6c2f055c1c7a57cd46c3697fc26a7742e",
+    "date": "2026-09-11",
+    "title": "Fix short help abbreviation (PR #3865)",
+    "url": "https://github.com/pallets/click/commit/f67c2bb6c2f055c1c7a57cd46c3697fc26a7742e"
+  },
+  "setup": {
+    "image": "python",
+    "prePatch": "setup/pre.patch",
+    "install": [
+      "python3 -m venv .venv",
+      ".venv/bin/pip install --quiet --disable-pip-version-check pytest==9.0.2 flit_core==3.12.0",
+      ".venv/bin/pip install --quiet --disable-pip-version-check --no-deps --no-build-isolation -e ."
+    ],
+    "env": {"PYTHONPATH": "src"},
+    "gitIgnore": [".venv/", "__pycache__/", ".pytest_cache/"]
+  },
+  "protectedPaths": ["tests"],
+  "hiddenPatch": null,
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {"id": "pytest", "kind": "junit", "cmd": ".venv/bin/python -m pytest -p no:cacheprovider -q -m 'not stress' --junitxml=\"$RESULT_FILE\" tests"}
+  ],
+  "checks": [],
+  "acceptance": "The failing cases of tests/test_utils/test_make_default_short_help.py pass and no other test breaks.",
+  "expected": {
+    "orchestrationMode": "inline",
+    "difficulty": "easy",
+    "localization": "direct: the failing test calls the faulty function by name",
+    "filesTouchedByReference": 2
+  }
+}

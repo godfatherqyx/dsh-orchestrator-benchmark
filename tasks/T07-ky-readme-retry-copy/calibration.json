@@ -1,0 +1,28 @@
+{
+  "task": "T07-ky-readme-retry-copy",
+  "status": "valid",
+  "problems": [],
+  "calibratedAt": "2026-12-05T20:55:31+0800",
+  "repeats": 2,
+  "f2p": [],
+  "p2p": [
+    "type-tests"
+  ],
+  "flaky": [],
+  "brokenByReference": [],
+  "failingInBoth": [],
+  "excluded": [],
+  "baselineChecks": [
+    {
+      "id": "retry-section",
+      "pass": false
+    }
+  ],
+  "referenceChecks": [],
+  "hashes": {},
+  "toolVersions": {
+    "node": "v22.23.5",
+    "python": "Python 3.12.15",
+    "git": "git version 2.54.0 (Apple Git-157)"
+  }
+}
