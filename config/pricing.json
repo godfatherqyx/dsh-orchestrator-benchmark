@@ -517,11 +517,32 @@
    "output": 5.0,
    "source": "Alibaba DashScope Official"
   },
+  "hy4std": {
+   "input": 0.83,
+   "cacheRead": 0.042,
+   "cacheWrite": 0.83,
+   "output": 2.5,
+   "source": "Tencent TokenHub Official"
+  },
+  "hy4": {
+   "input": 0.83,
+   "cacheRead": 0.042,
+   "cacheWrite": 0.83,
+   "output": 2.5,
+   "source": "Tencent TokenHub Official"
+  },
   "hy4-preview": {
    "input": 0.83,
    "cacheRead": 0.042,
    "cacheWrite": 0.83,
    "output": 2.5,
+   "source": "Tencent TokenHub Official"
+  },
+  "hy4flash": {
+   "input": 0.07,
+   "cacheRead": 0.003,
+   "cacheWrite": 0.07,
+   "output": 0.28,
    "source": "Tencent TokenHub Official"
   },
   "hy4-flash": {
