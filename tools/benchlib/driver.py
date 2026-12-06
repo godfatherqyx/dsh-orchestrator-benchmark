@@ -29,6 +29,7 @@ from .common import (
     load_task,
     log,
     now_iso,
+    runs_root,
     write_json,
 )
 from .cost import load_pricing
@@ -421,6 +422,22 @@ def run_cell(
     return collect(cell)
 
 
+def _total_recorded_usd(results_dir: Path) -> float:
+    """Sum `cost.usd` across all existing `record.json` files under `results_dir`."""
+    if not results_dir.is_dir():
+        return 0.0
+    total = 0.0
+    for p in results_dir.glob("*/*/run-*/record.json"):
+        try:
+            rec = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        usd = (rec.get("cost") or {}).get("usd")
+        if isinstance(usd, (int, float)):
+            total += float(usd)
+    return round(total, 6)
+
+
 def run_campaign(
     task_arg: str,
     arm_arg: str,
@@ -432,14 +449,19 @@ def run_campaign(
     permission_mode: str = "workspace-write",
     dry_run: bool = False,
     seed: int = 42,
+    resume: bool = False,
 ) -> list[dict]:
     config = load_suite_config()
     tasks = all_task_ids(track=None if track == "all" else track) if task_arg == "all" else [load_task(task_arg)[0]["id"]]
     arms = list(config["arms"]) if arm_arg == "all" else [arm_arg]
     runs = [run_idx] if run_idx is not None else list(range(1, int(config["runsPerCell"]) + 1))
 
+    results_dir = runs_root(config) / "results"
+    total_cap = float((config.get("budget") or {}).get("totalUsd") or 0)
+
     rng = random.Random(seed)
     records = []
+    stop_campaign = False
     for r in runs:
         t_order = list(tasks)
         rng.shuffle(t_order)
@@ -447,6 +469,16 @@ def run_campaign(
             a_order = list(arms)
             rng.shuffle(a_order)
             for arm in a_order:
+                if not dry_run:
+                    if resume and (results_dir / tid / arm / f"run-{r}" / "record.json").is_file():
+                        log(f"[bench] skipping completed cell: {tid} arm={arm} run-{r}")
+                        continue
+                    if total_cap > 0:
+                        spent = _total_recorded_usd(results_dir)
+                        if spent >= total_cap:
+                            log(f"TOTAL BUDGET EXCEEDED (${spent:.4f} >= ${total_cap:.2f}): stopping campaign")
+                            stop_campaign = True
+                            break
                 records.append(run_cell(
                     tid, arm, r,
                     profile=profile,
@@ -454,4 +486,8 @@ def run_campaign(
                     permission_mode=permission_mode,
                     dry_run=dry_run,
                 ))
+            if stop_campaign:
+                break
+        if stop_campaign:
+            break
     return records

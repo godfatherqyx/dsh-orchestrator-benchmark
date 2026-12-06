@@ -138,6 +138,7 @@ def cmd_run(args):
         permission_mode=args.permission_mode,
         dry_run=args.dry_run,
         seed=args.seed,
+        resume=args.resume,
     )
 
 
@@ -200,6 +201,7 @@ def main(argv=None):
     s.add_argument("--permission-mode", default="workspace-write")
     s.add_argument("--dry-run", action="store_true", help="print generated arm-patch.yml without invoking DSH")
     s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--resume", action="store_true", help="skip cells that already have a record.json")
     s.set_defaults(func=cmd_run)
     args = p.parse_args(argv)
     try:

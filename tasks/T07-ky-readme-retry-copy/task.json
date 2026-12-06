@@ -29,7 +29,7 @@
     {"id": "retry-section", "cmd": "python3 \"$TASK_DIR/checks/check_retry_section.py\""}
   ],
   "rubric": "rubric.json",
-  "acceptance": "Scripted checks pass (only the retry section of readme.md changed; every code example, inline code value, link and number of the original section still present; not longer than the original; no new headings) AND the blinded rubric verdict passes (docs/ADJUDICATION.md).",
+  "acceptance": "Scripted checks pass (only the retry section of readme.md changed; every code example, inline code value, link and number of the original section still present; not longer than the original; no new level 1-5 headings) AND the blinded rubric verdict passes (docs/ADJUDICATION.md).",
   "expected": {
     "orchestrationMode": "self",
     "difficulty": "easy to do, hard to do well"

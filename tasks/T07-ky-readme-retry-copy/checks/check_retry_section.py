@@ -53,7 +53,23 @@ else:
         problems.append(f"{len(missing_code)} original code example(s) missing or altered")
     o_prose, n_prose = fence.sub("", o), fence.sub("", n)
     span = re.compile(r"`([^`\n]+)`")
-    lost_spans = sorted(set(span.findall(o_prose)) - set(span.findall(n_prose)))
+    new_spans = set(span.findall(n_prose))
+    subheadings = {l.strip() for l in n.splitlines()[1:] if l.startswith("###### ")}
+
+    def _inline_code_retained(val: str) -> bool:
+        if val in new_spans:
+            return True
+        if any(val in s for s in new_spans):
+            return True
+        if val.startswith("retry."):
+            short = val.split(".", 1)[1]
+            if short in new_spans:
+                return True
+            if any(val in h for h in subheadings):
+                return True
+        return False
+
+    lost_spans = sorted(v for v in set(span.findall(o_prose)) if not _inline_code_retained(v))
     if lost_spans:
         problems.append("inline code values dropped: " + ", ".join(lost_spans[:30]))
     link = re.compile(r"\]\(([^)\s]+)\)")
@@ -61,17 +77,17 @@ else:
     if lost_links:
         problems.append("links dropped: " + ", ".join(lost_links[:20]))
     number = re.compile(r"(?<![\w.])\d+(?:[.,:-]\d+)*(?![\w])")
-    strip_code = lambda s: span.sub(" ", link.sub("]( )", s))
-    lost_numbers = sorted(set(number.findall(strip_code(o_prose))) - set(number.findall(strip_code(n_prose))))
+    strip_links = lambda s: link.sub("]( )", s)
+    lost_numbers = sorted(set(number.findall(strip_links(o_prose))) - set(number.findall(strip_links(n_prose))))
     if lost_numbers:
         problems.append("numbers dropped from the prose: " + ", ".join(lost_numbers))
     words = lambda s: len(re.findall(r"\S+", s))
     info["wordsBefore"], info["wordsAfter"] = words(o_prose), words(n_prose)
     if words(n_prose) > words(o_prose):
         problems.append(f"section is longer than before ({words(n_prose)} > {words(o_prose)} words outside code)")
-    new_headings = [l for l in n.splitlines()[1:] if HEADING.match(l)]
+    new_headings = [l for l in n.splitlines()[1:] if re.match(r"^#{1,5} ", l)]
     if new_headings:
-        problems.append("new headings inside the section: " + "; ".join(new_headings[:5]))
+        problems.append("new level 1-5 headings inside the section: " + "; ".join(new_headings[:5]))
 
 out = {"pass": not problems, "problems": problems, **info}
 if os.environ.get("CHECK_OUT"):

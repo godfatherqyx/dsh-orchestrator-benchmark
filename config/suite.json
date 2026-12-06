@@ -81,12 +81,12 @@
     }
   },
   "budget": {
-    "perTaskUsd": 10.0,
-    "totalUsd": 0,
-    "_note": "Identical per-task cap for all arms, enforced by `bench.py meter` from the same pricing.json. Set it after a pilot to about 3x the median Arm A cost of the most expensive task, so the cap rarely truncates the quality ceiling. totalUsd 0 = no overall cap; stop the campaign manually if spend exceeds plan."
+    "perTaskUsd": 1.5,
+    "totalUsd": 30.0,
+    "_note": "Identical per-task cap for all arms, enforced by `bench.py meter` from the same pricing.json. Calibrated after the Pilot to prevent runaway loops while covering flagship tasks; totalUsd > 0 is enforced across cells by `bench.py run`."
   },
   "timeouts": {
-    "perTaskMinutes": 60,
+    "perTaskMinutes": 20,
     "verifyMinutes": 20,
     "_note": "Wall-clock limit per run, identical for all arms. A run hitting the limit is stopped and verified as it was left."
   },

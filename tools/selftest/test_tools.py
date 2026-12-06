@@ -221,15 +221,24 @@ class TaskCheckTests(unittest.TestCase):
         golden, ws = self.tmp / "g", self.tmp / "w"
         golden.mkdir()
         ws.mkdir()
-        original = ("# x\n\n##### retry\n\nType: `object`\nDefault: `2`\n\nIf `retry` is a number, it will be used as `limit` and the other "
-                    "defaults will remain in place, really, as described [here](https://e.x/a). Timestamps from 2001-09-09 onwards.\n\n"
+        original = ("# x\n\n##### retry\n\nType: `object`\nDefault: `2`\n- `delay`: `attemptCount => 0.3 * x`\n\n"
+                    "If `retry` is a number, it will be used as `retry.limit` and the other "
+                    "defaults will remain in place, really, as described [here](https://e.x/a). Timestamps from 2001-09-09 onwards. "
+                    "Set backoff to 1000, or `0.3 * x`.\n\n"
                     "```js\nky(url, {retry: 1});\n```\n\n##### timeout\n\nT\n")
         (golden / "readme.md").write_text(original)
         changes = {"added": [], "removed": [], "modified": ["readme.md"]}
-        good = original.replace("it will be used as `limit` and the other defaults will remain in place, really, as described",
+        good = original.replace("it will be used as `retry.limit` and the other defaults will remain in place, really, as described",
                                 "it sets `limit` and keeps the other defaults, as described")
         (ws / "readme.md").write_text(good)
         self.assertEqual(self._run(script, golden, ws, changes).returncode, 0)
+        # Deduplicating `0.3 * x` (still in `attemptCount => 0.3 * x`), backticking 1000, and adding ###### subheading pass.
+        good_sub = good.replace("Set backoff to 1000, or `0.3 * x`.", "\n\n###### retry.limit\n\nSet backoff to `1000`.")
+        (ws / "readme.md").write_text(good_sub)
+        self.assertEqual(self._run(script, golden, ws, changes).returncode, 0)
+        # Adding a level 1-5 heading inside the section must still fail.
+        (ws / "readme.md").write_text(good_sub.replace("###### retry.limit", "##### sibling"))
+        self.assertNotEqual(self._run(script, golden, ws, changes).returncode, 0)
         (ws / "readme.md").write_text(good.replace("`limit`", "limit"))
         self.assertNotEqual(self._run(script, golden, ws, changes).returncode, 0)
         (ws / "readme.md").write_text(good.replace("2001-09-09", "2001"))
@@ -367,6 +376,58 @@ class PromotionMetricsAndDriverTests(unittest.TestCase):
         self.assertIn("Summarize this repo.", assembled)
         self.assertIn("--- File: src/click/a.py ---", assembled)
         self.assertLessEqual(len(assembled.encode("utf-8")), 1100)
+
+    def test_campaign_resume_and_total_usd_guard(self):
+        from unittest.mock import patch
+        from benchlib import driver
+
+        res_dir = self.tmp / "results"
+        done_cell = res_dir / "T04-click-short-help" / "A" / "run-1"
+        done_cell.mkdir(parents=True)
+        (done_cell / "record.json").write_text(json.dumps({"cost": {"usd": 0.4}}))
+        other_cell = res_dir / "T04-click-short-help" / "B" / "run-1"
+        other_cell.mkdir(parents=True)
+        (other_cell / "record.json").write_text(json.dumps({"cost": {"usd": 0.6}}))
+        self.assertAlmostEqual(driver._total_recorded_usd(res_dir), 1.0, places=6)
+
+        cfg = {
+            "runsPerCell": 1,
+            "arms": {"A": {}, "B": {}, "C": {}},
+            "budget": {"totalUsd": 2.0},
+        }
+        called = []
+
+        def fake_run_cell(tid, arm, r, **_kw):
+            called.append((tid, arm, r))
+            cdir = res_dir / tid / arm / f"run-{r}"
+            cdir.mkdir(parents=True, exist_ok=True)
+            (cdir / "record.json").write_text(json.dumps({"cost": {"usd": 1.1}}))
+            return {"task": tid, "arm": arm, "run": r}
+
+        with (
+            patch.object(driver, "load_suite_config", return_value=cfg),
+            patch.object(driver, "load_task", return_value=({"id": "T04-click-short-help"}, self.tmp)),
+            patch.object(driver, "runs_root", return_value=self.tmp),
+            patch.object(driver, "run_cell", side_effect=fake_run_cell),
+        ):
+            out = driver.run_campaign("T04", "all", 1, dry_run=False, resume=True, seed=1)
+
+        # A and B already had record.json, so only C runs; after C writes $1.1, total=$2.1 >= $2.0.
+        self.assertEqual(called, [("T04-click-short-help", "C", 1)])
+        self.assertEqual(len(out), 1)
+        self.assertAlmostEqual(driver._total_recorded_usd(res_dir), 2.1, places=6)
+
+        # Next invocation with total already >= totalUsd must run 0 cells.
+        called.clear()
+        with (
+            patch.object(driver, "load_suite_config", return_value=cfg),
+            patch.object(driver, "load_task", return_value=({"id": "T04-click-short-help"}, self.tmp)),
+            patch.object(driver, "runs_root", return_value=self.tmp),
+            patch.object(driver, "run_cell", side_effect=fake_run_cell),
+        ):
+            out2 = driver.run_campaign("T04", "all", 1, dry_run=False, resume=False, seed=1)
+        self.assertEqual(called, [])
+        self.assertEqual(out2, [])
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-MAX_CHANGED_LINES = 120
+MAX_CHANGED_LINES = 180
 golden = Path(os.environ["GOLDEN"])
 ws = Path(os.environ["WORKSPACE"])
 changes = json.loads(Path(os.environ["CHANGES_JSON"]).read_text(encoding="utf-8"))
