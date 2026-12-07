@@ -705,6 +705,13 @@
    "cacheWrite": 0.0,
    "output": 0.0,
    "source": "Workbuddy Promo (Free)"
+  },
+  "workbuddy-global/hy4flash-free": {
+   "input": 0.0,
+   "cacheRead": 0.0,
+   "cacheWrite": 0.0,
+   "output": 0.0,
+   "source": "Workbuddy Global Promo (Free)"
   }
  }
 }

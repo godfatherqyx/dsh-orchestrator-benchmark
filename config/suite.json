@@ -5,14 +5,14 @@
   "runsPerCell": 3,
   "models": {
     "flagship": {
-      "provider": "workbuddy",
-      "model": "hy4std",
+      "provider": "openai",
+      "model": "gpt-6.2-sol",
       "reasoningEffort": "",
       "_note": "Must have an entry in config/pricing.json."
     },
     "cheap": {
       "provider": "workbuddy",
-      "model": "hy4flash",
+      "model": "hy4flash-free",
       "reasoningEffort": "",
       "_note": "Must have an entry in config/pricing.json. For a free model, price it at 0 and set its quota fields if quota is what you want to report."
     }
@@ -81,8 +81,8 @@
     }
   },
   "budget": {
-    "perTaskUsd": 1.5,
-    "totalUsd": 30.0,
+    "perTaskUsd": 4.0,
+    "totalUsd": 35.0,
     "_note": "Identical per-task cap for all arms, enforced by `bench.py meter` from the same pricing.json. Calibrated after the Pilot to prevent runaway loops while covering flagship tasks; totalUsd > 0 is enforced across cells by `bench.py run`."
   },
   "timeouts": {
