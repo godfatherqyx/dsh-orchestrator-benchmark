@@ -175,6 +175,35 @@ def now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
+def detect_plugin_version(profile: str = "headless") -> dict | None:
+    """Detect installed dsh-orchestrator version and git commit for provenance."""
+    dsh_home = Path(os.environ.get("DSH_HOME") or "~/.dsh").expanduser()
+    candidates = [
+        dsh_home / "profiles" / profile / "node_modules" / "dsh-orchestrator",
+        dsh_home / "profiles" / "desktop" / "node_modules" / "dsh-orchestrator",
+    ]
+    for p in candidates:
+        pkg_path = p / "package.json"
+        if not pkg_path.is_file():
+            continue
+        try:
+            real_dir = p.resolve()
+            version = load_json(real_dir / "package.json").get("version")
+        except (OSError, ValueError):
+            continue
+        commit = ""
+        dirty = False
+        rev_proc = run(["git", "-C", str(real_dir), "rev-parse", "--short", "HEAD"])
+        if rev_proc.returncode == 0:
+            commit = (rev_proc.stdout or "").strip()
+        status_proc = run(["git", "-C", str(real_dir), "status", "--porcelain"])
+        if status_proc.returncode == 0:
+            dirty = bool((status_proc.stdout or "").strip())
+        label = f"dsh-orchestrator {version}" + (f" ({commit}{'-dirty' if dirty else ''})" if commit else "")
+        return {"version": version, "commit": commit or None, "dirty": dirty, "label": label}
+    return None
+
+
 def runs_root(config: dict | None = None) -> Path:
     cfg = config or load_suite_config()
     root = Path(os.environ.get("BENCH_RUNS_ROOT") or cfg.get("paths", {}).get("runsRoot", "runs"))

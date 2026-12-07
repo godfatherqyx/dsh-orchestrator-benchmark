@@ -20,9 +20,11 @@ from pathlib import Path
 
 from .collect import collect
 from .common import (
+    CONFIG_DIR,
     IGNORED_DIRS,
     BenchError,
     all_task_ids,
+    detect_plugin_version,
     golden_dir,
     load_json,
     load_suite_config,
@@ -30,6 +32,7 @@ from .common import (
     log,
     now_iso,
     runs_root,
+    sha256_file,
     write_json,
 )
 from .cost import load_pricing
@@ -228,6 +231,13 @@ def assemble_turn_prompt(tdir: Path, workspace: Path | None, turn_spec: dict) ->
     return "".join(chunks)
 
 
+def _resolved_models_snapshot(config: dict) -> dict:
+    return {
+        role: {k: v for k, v in (m or {}).items() if not k.startswith("_")}
+        for role, m in (config.get("models") or {}).items()
+    }
+
+
 def _extract_session_ids_from_ndjson(ndjson_path: Path) -> list[str]:
     if not ndjson_path.is_file():
         return []
@@ -271,6 +281,7 @@ def run_cell(
     config = load_suite_config()
     task, tdir = load_task(task_id)
     turns = get_task_turns(task, tdir)
+    plugin_info = detect_plugin_version(profile)
 
     if dry_run:
         preview_storage = Path(f"/tmp/dry-run-{task['id']}-{arm}-run-{run_idx}/plugin-storage")
@@ -280,9 +291,10 @@ def run_cell(
             (t.get("id", idx + 1), len(assemble_turn_prompt(tdir, gdir if gdir.is_dir() else None, t).encode("utf-8")))
             for idx, t in enumerate(turns)
         ]
-        log(f"[dry-run] {task['id']} arm={arm} run={run_idx} turns={turn_sizes} profile={profile} permission={permission_mode}")
+        plugin_label = plugin_info["label"] if plugin_info else "unknown"
+        log(f"[dry-run] {task['id']} arm={arm} run={run_idx} turns={turn_sizes} profile={profile} permission={permission_mode} plugin={plugin_label}")
         print(patch_yaml)
-        return {"dryRun": True, "task": task["id"], "arm": arm, "run": run_idx, "turns": turn_sizes, "patchYaml": patch_yaml}
+        return {"dryRun": True, "task": task["id"], "arm": arm, "run": run_idx, "turns": turn_sizes, "patchYaml": patch_yaml, "pluginVersion": plugin_info}
 
     cell = reset_run(task["id"], arm, run_idx)
     storage_dir = cell / "plugin-storage"
@@ -305,6 +317,9 @@ def run_cell(
         "status": "running",
         "startedAt": now_iso(),
         "pricingSha256": pricing_sha,
+        "suiteConfigSha256": sha256_file(CONFIG_DIR / "suite.json"),
+        "pluginVersion": plugin_info,
+        "resolvedModels": _resolved_models_snapshot(config),
         "budgetCapUsd": config["budget"]["perTaskUsd"],
         "timeoutMinutes": config["timeouts"]["perTaskMinutes"],
         "models": config["arms"][arm].get("models"),

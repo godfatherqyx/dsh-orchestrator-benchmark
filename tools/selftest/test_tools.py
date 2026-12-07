@@ -464,6 +464,109 @@ class PromotionMetricsAndDriverTests(unittest.TestCase):
         self.assertEqual(rec_paid["cost"]["unpriced"], [])
         self.assertNotEqual(rec_paid["pricingSha256"], rec_free["pricingSha256"])
 
+    def test_counterfactual_pure_self_preserves_actual_cost(self):
+        from benchlib.collect import _compute_frontier_and_counterfactual
+        pricing = {"models": {"openai/gpt-6.2-sol": {"input": 2.0, "cacheRead": 0.1, "cacheWrite": 2.5, "output": 10.0}}}
+        cfg = {"models": {"flagship": {"provider": "openai", "model": "gpt-6.2-sol"}}}
+        steps = [
+            {"sid": "s1", "turn": 1, "step": 1, "ts": 100, "role": "planner", "provider": "openai", "model": "gpt-6.2-sol",
+             "uncachedInput": 100, "cacheRead": 0, "cacheWrite": 10000, "output": 300},
+            {"sid": "s1", "turn": 1, "step": 2, "ts": 200, "role": "planner", "provider": "openai", "model": "gpt-6.2-sol",
+             "uncachedInput": 500, "cacheRead": 9500, "cacheWrite": 0, "output": 200},
+        ]
+        actual = price_steps(steps, pricing)["usd"]
+        f_steps, cf = _compute_frontier_and_counterfactual(steps, pricing, cfg, "C", actual)
+        self.assertEqual(f_steps, 2)
+        self.assertEqual(cf["formulaVersion"], "0.8.4")
+        self.assertAlmostEqual(cf["plannerOnlyUsd"], actual, places=6)
+        self.assertAlmostEqual(cf["estSavedUsd"], 0.0, places=6)
+
+    def test_counterfactual_session_grouping_and_verbosity_cap(self):
+        from benchlib.collect import _compute_frontier_and_counterfactual
+        pricing = {
+            "models": {
+                "openai/gpt-6.2-sol": {"input": 2.0, "cacheRead": 0.1, "cacheWrite": 2.5, "output": 10.0},
+                "workbuddy/hy4flash-free": {"input": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "output": 0.0},
+            }
+        }
+        cfg = {"models": {"flagship": {"provider": "openai", "model": "gpt-6.2-sol"}}}
+        steps = [
+            {"sid": "root", "turn": 1, "step": 1, "ts": 100, "role": "planner", "provider": "openai", "model": "gpt-6.2-sol",
+             "uncachedInput": 1000, "cacheRead": 0, "cacheWrite": 9000, "output": 200},
+            {"sid": "root", "turn": 1, "step": 2, "ts": 200, "role": "planner", "provider": "openai", "model": "gpt-6.2-sol",
+             "uncachedInput": 500, "cacheRead": 9500, "cacheWrite": 0, "output": 200},
+            {"sid": "root", "turn": 1, "step": 3, "ts": 300, "role": "planner", "provider": "openai", "model": "gpt-6.2-sol",
+             "uncachedInput": 500, "cacheRead": 9500, "cacheWrite": 0, "output": 200},
+            {"sid": "w1", "turn": 1, "step": 1, "ts": 400, "role": "executor", "provider": "workbuddy", "model": "hy4flash-free",
+             "uncachedInput": 5000, "cacheRead": 5000, "cacheWrite": 0, "output": 1000},
+            {"sid": "root", "turn": 1, "step": 4, "ts": 500, "role": "planner", "provider": "openai", "model": "gpt-6.2-sol",
+             "uncachedInput": 500, "cacheRead": 9500, "cacheWrite": 0, "output": 200},
+        ]
+        actual = price_steps(steps, pricing)["usd"]
+        f_steps, cf = _compute_frontier_and_counterfactual(steps, pricing, cfg, "C", actual)
+        self.assertEqual(f_steps, 4)
+        self.assertEqual(cf["executorCfOutputCap"], 300)
+        self.assertAlmostEqual(cf["plannerSteadyHitUsed"], 0.95, places=4)
+        self.assertAlmostEqual(cf["switchTaxUsd"], 0.0, places=6)
+
+    def test_counterfactual_self_contained_flagship_from_planner_steps(self):
+        from benchlib.collect import _compute_frontier_and_counterfactual
+        pricing = {
+            "models": {
+                "openai/gpt-6.2-sol": {"input": 2.0, "cacheRead": 0.1, "cacheWrite": 2.5, "output": 10.0},
+                "bailian/qwen4-max": {"input": 1.5, "cacheRead": 0.075, "cacheWrite": 1.875, "output": 4.5},
+                "bailian/qwen3.8-flash": {"input": 0.15, "cacheRead": 0.016, "cacheWrite": 0.2, "output": 0.47},
+            }
+        }
+        cfg = {"models": {"flagship": {"provider": "openai", "model": "gpt-6.2-sol"}}}
+        steps = [
+            {"sid": "s1", "turn": 1, "step": 1, "ts": 100, "role": "planner", "provider": "bailian", "model": "qwen4-max",
+             "uncachedInput": 1000, "cacheRead": 9000, "cacheWrite": 0, "output": 200},
+            {"sid": "s1", "turn": 1, "step": 2, "ts": 200, "role": "executor", "provider": "bailian", "model": "qwen3.8-flash",
+             "uncachedInput": 1000, "cacheRead": 9000, "cacheWrite": 0, "output": 200},
+        ]
+        actual = price_steps(steps, pricing)["usd"]
+        _, cf = _compute_frontier_and_counterfactual(steps, pricing, cfg, "C", actual)
+        expected_qwen_only = (1000 * 1.5 + 9000 * 0.075 + 200 * 4.5) * 2 / 1e6
+        self.assertAlmostEqual(cf["plannerOnlyUsd"], expected_qwen_only, places=6)
+
+    def test_report_provenance_and_mixed_warning(self):
+        from unittest.mock import patch
+        from benchlib import report as report_mod
+
+        res_dir = self.tmp / "results"
+        for tid in ("T04-click-short-help",):
+            for arm, pv, sha in (
+                ("A", {"label": "dsh-orchestrator 0.8.2 (eefda97)"}, "hash-old"),
+                ("B", {"label": "dsh-orchestrator 0.8.4 (df35ded)"}, "hash-new"),
+                ("C", {"label": "dsh-orchestrator 0.8.4 (df35ded)"}, "hash-new"),
+            ):
+                cdir = res_dir / tid / arm / "run-1"
+                cdir.mkdir(parents=True, exist_ok=True)
+                (cdir / "record.json").write_text(json.dumps({
+                    "task": tid, "track": "core", "arm": arm, "run": 1, "outcome": "completed", "pass": True,
+                    "wallSeconds": 10.0, "pricingSha256": sha, "pluginVersion": pv,
+                    "resolvedModels": {"flagship": {"provider": "openai", "model": "gpt-6.2-sol"}, "cheap": {"provider": "workbuddy", "model": "hy4flash-free"}},
+                    "cost": {"usd": 0.1, "steps": 2, "frontierSteps": 2 if arm != "B" else 0, "maxBilledInput": 1000, "byRole": {}},
+                    "pluginCounterfactual": {"plannerOnlyUsd": 0.2, "switchTaxUsd": 0.0, "orchestrationTaxUsd": 0.0} if arm == "C" else None,
+                    "orchestration": {"roundTrips": 1, "reworkRounds": 0, "modesUsed": ["inline"], "governance": {"total": 0}} if arm == "C" else None,
+                    "sideEffects": {"brokenExistingTests": 0, "touchedProtectedCount": 0},
+                    "verify": {"reasons": []},
+                }))
+
+        cfg = {"arms": {"A": {}, "B": {}, "C": {}}, "runsPerCell": 1}
+        with (
+            patch.object(report_mod, "load_suite_config", return_value=cfg),
+            patch.object(report_mod, "all_task_ids", side_effect=lambda track=None: ["T04-click-short-help"] if track == "core" else []),
+            patch.object(report_mod, "load_task", return_value=({"track": "core", "category": "4.2", "title": "short help"}, self.tmp)),
+        ):
+            rep = report_mod.build_report(res_dir)
+        self.assertTrue(rep["provenance"]["mixedPluginVersions"])
+        self.assertTrue(rep["provenance"]["mixedPricing"])
+        md = (res_dir / "_report" / "report.md").read_text(encoding="utf-8")
+        self.assertIn("WARNING", md)
+        self.assertIn("dsh-orchestrator 0.8.4 (df35ded)", md)
+
 
 if __name__ == "__main__":
     unittest.main()

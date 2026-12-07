@@ -56,6 +56,28 @@ def _summarize_track(task_ids: list[str], per_task: dict, arms: list[str]) -> di
     return summary
 
 
+def _plugin_label(pv) -> str:
+    if isinstance(pv, dict):
+        return str(pv.get("label") or pv.get("version") or "").strip()
+    return str(pv or "").strip()
+
+
+def _model_pair_label(rm) -> str:
+    if not isinstance(rm, dict):
+        return ""
+    f = rm.get("flagship") or {}
+    c = rm.get("cheap") or {}
+    fm = (f.get("model") or "").strip()
+    cm = (c.get("model") or "").strip()
+    if not fm and not cm:
+        return ""
+    fp = (f.get("provider") or "").strip()
+    cp = (c.get("provider") or "").strip()
+    fs = f"{fp}/{fm}" if fp and fm else fm
+    cs = f"{cp}/{cm}" if cp and cm else cm
+    return f"{fs} + {cs}".strip(" +")
+
+
 def build_report(results: Path | None = None) -> dict:
     config = load_suite_config()
     results = results or runs_root(config) / "results"
@@ -64,6 +86,9 @@ def build_report(results: Path | None = None) -> dict:
     rows = []
     missing = []
     per_task = {}
+    plugin_versions: set[str] = set()
+    pricing_hashes: set[str] = set()
+    model_pairs: set[str] = set()
     core_ids = all_task_ids(track="core")
     ext_ids = all_task_ids(track="extension")
     for tid in core_ids + ext_ids:
@@ -83,6 +108,15 @@ def build_report(results: Path | None = None) -> dict:
                 gov = orch.get("governance") or {}
                 se = r.get("sideEffects") or {}
                 cf = r.get("pluginCounterfactual") or {}
+                pv = _plugin_label(r.get("pluginVersion"))
+                if pv:
+                    plugin_versions.add(pv)
+                psha = str(r.get("pricingSha256") or "").strip()
+                if psha:
+                    pricing_hashes.add(psha)
+                mp = _model_pair_label(r.get("resolvedModels"))
+                if mp:
+                    model_pairs.add(mp)
                 rows.append({
                     "task": tid, "track": track, "category": task["category"], "arm": arm, "run": r["run"], "outcome": r["outcome"],
                     "pass": r["pass"], "usd": r["cost"]["usd"], "steps": r["cost"]["steps"],
@@ -90,12 +124,16 @@ def build_report(results: Path | None = None) -> dict:
                     "maxBilledInput": r["cost"].get("maxBilledInput"),
                     "plannerUsd": r["cost"]["byRole"].get("planner"), "executorUsd": r["cost"]["byRole"].get("executor"),
                     "estPlannerOnlyUsd": cf.get("plannerOnlyUsd"),
+                    "switchTaxUsd": cf.get("switchTaxUsd"),
+                    "orchestrationTaxUsd": cf.get("orchestrationTaxUsd"),
                     "roundTrips": orch.get("roundTrips"), "reworkRounds": orch.get("reworkRounds"),
                     "governanceEvents": gov.get("total") if orch else None,
                     "modesUsed": "+".join(orch.get("modesUsed", [])) if orch else "",
                     "brokenExistingTests": se.get("brokenExistingTests"),
                     "touchedProtectedTests": se.get("touchedProtectedCount"),
                     "wallSeconds": r.get("wallSeconds"),
+                    "pluginVersion": pv,
+                    "failureReasons": "; ".join((r.get("verify") or {}).get("reasons") or []),
                 })
             judged = [r for r in recs if r["pass"] is not None]
             cf_vals = [r["pluginCounterfactual"]["plannerOnlyUsd"] for r in recs if r.get("pluginCounterfactual")]
@@ -130,8 +168,15 @@ def build_report(results: Path | None = None) -> dict:
     summary = _summarize_track(core_ids, per_task, arms)
     extension_summary = _summarize_track(ext_ids, per_task, arms) if ext_ids else None
     modes_c = {m for r in rows if r["arm"] == "C" for m in (r["modesUsed"] or "").split("+") if m}
-    report = {"generatedAt": now_iso(), "runsPerCell": runs_per_cell, "summary": summary,
-              "extensionSummary": extension_summary, "perTask": per_task,
+    provenance = {
+        "pluginVersions": sorted(plugin_versions),
+        "pricingSha256s": sorted(pricing_hashes),
+        "modelPairs": sorted(model_pairs),
+        "mixedPluginVersions": len(plugin_versions) > 1,
+        "mixedPricing": len(pricing_hashes) > 1,
+    }
+    report = {"generatedAt": now_iso(), "runsPerCell": runs_per_cell, "provenance": provenance,
+              "summary": summary, "extensionSummary": extension_summary, "perTask": per_task,
               "modesExercisedInArmC": sorted(modes_c), "missingCells": missing}
 
     out = results / "_report"
@@ -143,6 +188,18 @@ def build_report(results: Path | None = None) -> dict:
             w.writeheader()
             w.writerows(rows)
     lines = [f"# Three-arm benchmark report", "", f"Generated {report['generatedAt']}; {runs_per_cell} runs per cell.", ""]
+    if provenance["pluginVersions"]:
+        lines.append(f"Plugin: {', '.join(provenance['pluginVersions'])}")
+    if provenance["modelPairs"]:
+        lines.append(f"Models: {', '.join(provenance['modelPairs'])}")
+    if provenance["pricingSha256s"]:
+        short_hashes = [h[:12] for h in provenance["pricingSha256s"]]
+        lines.append(f"Pricing SHA-256: {', '.join(short_hashes)}")
+    if provenance["mixedPluginVersions"] or provenance["mixedPricing"]:
+        lines.append("")
+        lines.append("> **WARNING**: Mixed plugin versions or pricing hashes detected across cells; do not publish combined numbers without verifying comparability.")
+    if provenance["pluginVersions"] or provenance["modelPairs"] or provenance["pricingSha256s"]:
+        lines.append("")
     lines += ["## Per arm (Core track)", "", "| Arm | Pass rate | Total cost (mean per task, USD) | Frontier steps (mean sum) | Mean rework | Governance events | Touched protected tests | Runs breaking tests | Budget stops | Timeouts |",
               "|---|---|---|---|---|---|---|---|---|---|"]
     for arm in arms:

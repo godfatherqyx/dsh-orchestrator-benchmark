@@ -6,7 +6,7 @@ How to run the suite so the three arms differ only in the model configuration. E
 
 1. **Fill and freeze the configuration.**
    - `config/suite.json`: the flagship and cheap model IDs (`models.*`), `runsPerCell` (default 3), the per-task budget cap and timeout, `paths.pluginStorageDir`.
-   - `config/pricing.json`: make sure both models have entries (prefilled from the plugin's v0.8.2 price table, verified by its author 2026-12-03; re-check against the vendors' price pages). A free model is priced at 0; add `quotaPerStep` / `quotaPer1MTokens` if quota consumption is the cost you want to report.
+   - `config/pricing.json`: make sure both models have entries (prefilled from the plugin's v0.8.4 price table, verified by its author 2026-12-03; re-check against the vendors' price pages). A free model is priced at 0; add `quotaPerStep` / `quotaPer1MTokens` if quota consumption is the cost you want to report.
    - Record the SHA-256 of both files in your lab notes. `bench.py meter` stores the pricing hash in every run; any change after the first run invalidates the comparison.
 2. **Prepare and calibrate every task** (needs network for git and package registries):
    ```bash
@@ -14,7 +14,7 @@ How to run the suite so the three arms differ only in the model configuration. E
    python3 tools/bench.py calibrate all     # exits non-zero if any task is invalid
    ```
    `calibrate` proves for each task that the start snapshot fails, the upstream reference passes, and which tests are fail-to-pass, pass-to-pass and flaky (docs/VALIDATION.md). Do not start runs while any task is `invalid`. After the first `prepare`, the ky tasks freeze their resolved dependency tree in `tasks/*/setup/package-lock.json`; keep those files.
-3. **Install DSH-Orchestrator 0.8.2** (commit `eefda97`) in DSH. Record the DSH version.
+3. **Install DSH-Orchestrator 0.8.4** (commit `df35ded`) in DSH. Record the DSH version. `bench.py run` automatically snapshots `pluginVersion` and `resolvedModels` into each cell's `meta.json`.
 4. **Pilot.** Run T04 and T07 once in each arm (not counted). Check that
    - Arms A and B show **no orchestrator text** in the transcript (the plugin is installed but disabled for them; its telemetry still records usage with role `single`);
    - `usage.jsonl` fills during the run and `record.json` prices it without `unpriced` models;

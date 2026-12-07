@@ -6,7 +6,7 @@ A controlled comparison of three ways to run the same coding tasks in DeepSeek H
 |---|---|
 | **A** | flagship model end to end |
 | **B** | cheap/free model end to end |
-| **C** | DSH-Orchestrator 0.8.2: flagship Planner + cheap/free Executor (`executionMode: auto`, so inline, isolated and self are all available) |
+| **C** | DSH-Orchestrator 0.8.4: flagship Planner + cheap/free Executor (`executionMode: auto`, so inline, isolated and self are all available) |
 
 This folder contains the task suite and the run-and-recording machinery requested in `docs/requirements-brief.md`. It does not run the evaluation and does not contain results.
 
@@ -83,7 +83,7 @@ python3 tools/bench.py calibrate all        # must report every task as valid be
 python3 -m unittest discover -s tools/selftest -v   # tooling self-tests (synthetic data)
 ```
 
-Then follow docs/PROTOCOL.md for each cell (`reset` → `meter` → run the agent → `finish`), and finish with `bench.py report`.
+Then follow docs/PROTOCOL.md for each cell (`reset` → `meter` → run the agent → `finish`), use `bench.py collect <results> --all` if re-scoring, and finish with `bench.py report`.
 
 ## Validation status (read before running)
 

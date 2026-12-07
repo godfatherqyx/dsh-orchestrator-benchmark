@@ -25,6 +25,7 @@ in state.json. Definitions (docs/RECORDING.md):
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 from .common import BenchError, load_json, load_suite_config, load_task, log, now_iso, write_json
@@ -57,7 +58,7 @@ def _load_steps(cell: Path, root_ids: list[str] | None) -> tuple[list[dict], dic
     else:
         chosen = select_sessions(sessions, entries, root_ids)
         steps = [e for e in entries.values() if e["sid"] in chosen]
-    steps.sort(key=lambda s: (s.get("ts") or 0))
+    steps.sort(key=lambda s: (s.get("ts") or 0, s.get("turn") or 0, s.get("step") or 0))
     return steps, sessions
 
 
@@ -117,9 +118,32 @@ def _orchestration_stats(cell: Path, root_ids: list[str] | None, steps: list[dic
     return stats
 
 
+def _js_round(x: float) -> int:
+    return int(math.floor(x + 0.5))
+
+
+def _step_route_key(step: dict | None) -> str:
+    if not step:
+        return ""
+    p = (step.get("provider") or "").strip()
+    m = (step.get("model") or "").strip()
+    base = f"{p}/{m}" if p and m else (m or p)
+    if not base:
+        return ""
+    eff = (step.get("reasoningEffort") or "").strip()
+    return f"{base}@{eff}" if eff else base
+
+
+def _resolve_flagship_spec(meta: dict, config: dict) -> dict:
+    resolved = (meta.get("resolvedModels") or {}).get("flagship") or {}
+    if (resolved.get("model") or "").strip():
+        return resolved
+    return (config.get("models") or {}).get("flagship") or {}
+
+
 def _compute_frontier_and_counterfactual(steps: list[dict], pricing: dict, config: dict, arm: str,
-                                         actual_usd: float) -> tuple[int, dict | None]:
-    flagship = (config.get("models") or {}).get("flagship") or {}
+                                         actual_usd: float, meta: dict | None = None) -> tuple[int, dict | None]:
+    flagship = _resolve_flagship_spec(meta or {}, config)
     f_prov = (flagship.get("provider") or "").strip()
     f_model = (flagship.get("model") or "").strip()
     if arm == "A":
@@ -133,55 +157,172 @@ def _compute_frontier_and_counterfactual(steps: list[dict], pricing: dict, confi
     else:
         frontier_steps = sum(1 for s in steps if (s.get("role") or "single") in ("planner", "reviewer"))
 
-    if arm != "C" or not f_model:
+    if arm != "C":
         return frontier_steps, None
 
-    f_rate = resolve_rate(pricing, {"provider": f_prov, "model": f_model})
-    if f_rate is None:
-        return frontier_steps, None
-
-    # Replicate DSH-Orchestrator's steady-state counterfactual Planner-only baseline
-    steady_billed = 0
-    steady_read = 0
+    groups_map: dict[str, list[dict]] = {}
     for s in steps:
-        role = s.get("role") or "single"
-        if role == "single":
+        groups_map.setdefault(s.get("sid") or "__default__", []).append(s)
+    session_groups = list(groups_map.values())
+    orch_steps = [s for g in session_groups for s in g if (s.get("role") or "single") != "single"]
+
+    fallback_planner_rate = resolve_rate(pricing, {"provider": f_prov, "model": f_model}) if f_model else None
+    planner_timeline: list[tuple[float, dict]] = []
+    for s in orch_steps:
+        if s.get("role") != "planner":
             continue
-        if (s.get("model") or "").strip() == f_model and (not f_prov or (s.get("provider") or "").strip() == f_prov):
+        pr = resolve_rate(pricing, s)
+        if pr is not None:
+            planner_timeline.append((float(s.get("ts") or 0), pr))
+    planner_timeline.sort(key=lambda item: item[0])
+
+    if not orch_steps or (fallback_planner_rate is None and not planner_timeline):
+        return frontier_steps, None
+
+    planner_out_sum = 0.0
+    planner_out_count = 0
+    for s in orch_steps:
+        if s.get("role") == "planner":
+            out = float(s.get("output") or 0)
+            if out > 0:
+                planner_out_sum += out
+                planner_out_count += 1
+    planner_avg_output = (planner_out_sum / planner_out_count) if planner_out_count >= 3 else 0.0
+    executor_cf_output_cap = float(_js_round(planner_avg_output * 1.5)) if planner_avg_output > 0 else float("inf")
+
+    same_billed = 0.0
+    same_read = 0.0
+    same_cache_write = 0.0
+    same_planner_billed = 0.0
+    same_planner_read = 0.0
+    same_planner_cache_write = 0.0
+    for group in session_groups:
+        g_orch = [s for s in group if (s.get("role") or "single") != "single"]
+        for i in range(1, len(g_orch)):
+            cur = g_orch[i]
+            prev = g_orch[i - 1]
+            ck = _step_route_key(cur)
+            pk = _step_route_key(prev)
+            if ck and pk and ck == pk:
+                unc = float(cur.get("uncachedInput") or 0)
+                cr = float(cur.get("cacheRead") or 0)
+                cw = float(cur.get("cacheWrite") or 0)
+                bi = float(cur.get("billedInput") or (unc + cr + cw))
+                same_billed += bi
+                same_read += cr
+                same_cache_write += cw
+                if cur.get("role") == "planner":
+                    same_planner_billed += bi
+                    same_planner_read += cr
+                    same_planner_cache_write += cw
+
+    steady_hit = min(0.98, max(0.0, same_read / same_billed)) if same_billed > 0 else 0.90
+    steady_write_ratio = min(max(0.0, 1.0 - steady_hit), max(0.0, same_cache_write / same_billed)) if same_billed > 0 else 0.0
+    planner_steady_hit = min(0.98, max(0.0, same_planner_read / same_planner_billed)) if same_planner_billed > 0 else 0.0
+    planner_steady_write_ratio = (
+        min(max(0.0, 1.0 - planner_steady_hit), max(0.0, same_planner_cache_write / same_planner_billed))
+        if same_planner_billed > 0 else 0.0
+    )
+
+    def _resolve_cf_planner_rate(step: dict) -> dict | None:
+        if step.get("role") == "planner":
+            own = resolve_rate(pricing, step)
+            if own is not None:
+                return own
+        ts = float(step.get("ts") or 0)
+        for t_ts, t_rate in reversed(planner_timeline):
+            if t_ts <= ts:
+                return t_rate
+        if fallback_planner_rate is not None:
+            return fallback_planner_rate
+        return planner_timeline[0][1] if planner_timeline else None
+
+    planner_only_usd = 0.0
+    orch_actual_usd = 0.0
+    switch_tax_usd = 0.0
+    rework_usd = 0.0
+    reviewer_usd = 0.0
+    for group in session_groups:
+        g_orch = [s for s in group if (s.get("role") or "single") != "single"]
+        turn_saw_exec_then_planner: dict = {}
+        turn_in_rework: dict = {}
+        for i, s in enumerate(g_orch):
+            prev = g_orch[i - 1] if i > 0 else None
+            cur_rk = _step_route_key(s)
+            prev_rk = _step_route_key(prev)
+            has_both = bool(cur_rk and prev_rk)
+            is_switch = (i > 0) and (
+                (cur_rk != prev_rk) if has_both else bool(s.get("role") and prev and prev.get("role") and s.get("role") != prev.get("role"))
+            )
+            step_planner_rate = _resolve_cf_planner_rate(s)
+            actual_rate = resolve_rate(pricing, s)
+            actual_step_usd = step_cost(actual_rate, s)[0] if actual_rate is not None else 0.0
+            orch_actual_usd += actual_step_usd
+
+            role = s.get("role") or "single"
+            if role == "reviewer":
+                reviewer_usd += actual_step_usd
+            turn_key = s.get("turn") if s.get("turn") is not None else 0
+            if role == "executor":
+                if turn_saw_exec_then_planner.get(turn_key):
+                    turn_in_rework[turn_key] = True
+                if turn_in_rework.get(turn_key):
+                    rework_usd += actual_step_usd
+            elif role in ("planner", "reviewer"):
+                prev_turn = prev.get("turn") if (prev and prev.get("turn") is not None) else 0
+                if prev and prev.get("role") == "executor" and prev_turn == turn_key:
+                    turn_saw_exec_then_planner[turn_key] = True
+
             unc = float(s.get("uncachedInput") or 0)
             cr = float(s.get("cacheRead") or 0)
             cw = float(s.get("cacheWrite") or 0)
-            b = unc + cr + cw
-            if b > 0 and cr > 0:
-                steady_billed += b
-                steady_read += cr
-    hit_ratio = min(0.98, steady_read / steady_billed) if steady_billed > 0 else 0.90
+            bi = float(s.get("billedInput") or (unc + cr + cw))
+            cur_hit = (cr / bi) if bi > 0 else 1.0
+            raw_out = float(s.get("output") or 0)
+            cf_output = min(raw_out, executor_cf_output_cap) if role == "executor" else raw_out
+            cf_hit = planner_steady_hit if planner_steady_hit > 0 else steady_hit
+            cf_write_ratio = planner_steady_write_ratio if planner_steady_hit > 0 else steady_write_ratio
 
-    planner_only_usd = 0.0
-    for s in steps:
-        if (s.get("role") or "single") == "single":
-            continue
-        unc = float(s.get("uncachedInput") or 0)
-        cr = float(s.get("cacheRead") or 0)
-        cw = float(s.get("cacheWrite") or 0)
-        billed = float(s.get("billedInput") or (unc + cr + cw))
-        out = float(s.get("output") or 0)
-        est_cr = billed * hit_ratio
-        est_unc = max(0.0, billed - est_cr)
-        usd, _ = step_cost(f_rate, {
-            "uncachedInput": est_unc,
-            "cacheRead": est_cr,
-            "cacheWrite": 0,
-            "output": out,
-            "billedInput": billed,
-        })
-        planner_only_usd += usd
+            if is_switch and bi > 0 and cur_hit < steady_hit and actual_rate is not None:
+                sw_cr = _js_round(bi * steady_hit)
+                sw_cw = _js_round(bi * steady_write_ratio)
+                sw_unc = max(0, bi - sw_cr - sw_cw)
+                steady_actual_usd = step_cost(actual_rate, {
+                    "uncachedInput": sw_unc,
+                    "cacheRead": sw_cr,
+                    "cacheWrite": sw_cw,
+                    "billedInput": bi,
+                    "output": raw_out,
+                })[0]
+                switch_tax_usd += max(0.0, actual_step_usd - steady_actual_usd)
 
-    planner_only_usd = round(planner_only_usd, 6)
+            if step_planner_rate is not None:
+                if (is_switch or role == "executor") and bi > 0 and cf_hit > 0 and cur_hit < cf_hit:
+                    cf_cr = _js_round(bi * cf_hit)
+                    cf_cw = _js_round(bi * cf_write_ratio)
+                    cf_unc = max(0, bi - cf_cr - cf_cw)
+                    planner_only_usd += step_cost(step_planner_rate, {
+                        "uncachedInput": cf_unc,
+                        "cacheRead": cf_cr,
+                        "cacheWrite": cf_cw,
+                        "billedInput": bi,
+                        "output": cf_output,
+                    })[0]
+                elif role == "executor" and cf_output != raw_out:
+                    planner_only_usd += step_cost(step_planner_rate, {**s, "output": cf_output})[0]
+                else:
+                    planner_only_usd += step_cost(step_planner_rate, s)[0]
+
+    orchestration_tax_usd = switch_tax_usd + reviewer_usd + rework_usd
     return frontier_steps, {
-        "plannerOnlyUsd": planner_only_usd,
-        "estSavedUsd": round(planner_only_usd - actual_usd, 6),
-        "steadyHitRatioUsed": round(hit_ratio, 4),
+        "plannerOnlyUsd": round(planner_only_usd, 6),
+        "estSavedUsd": round(planner_only_usd - orch_actual_usd, 6),
+        "steadyHitRatioUsed": round(steady_hit, 4),
+        "plannerSteadyHitUsed": round(planner_steady_hit, 4) if planner_steady_hit > 0 else None,
+        "executorCfOutputCap": int(executor_cf_output_cap) if math.isfinite(executor_cf_output_cap) else None,
+        "switchTaxUsd": round(switch_tax_usd, 6),
+        "orchestrationTaxUsd": round(orchestration_tax_usd, 6),
+        "formulaVersion": "0.8.4",
     }
 
 
@@ -215,7 +356,7 @@ def collect(cell: Path, pricing_path: Path | None = None) -> dict:
         (int(s.get("billedInput") or ((s.get("uncachedInput") or 0) + (s.get("cacheRead") or 0) + (s.get("cacheWrite") or 0))) for s in steps),
         default=0,
     )
-    frontier_steps, plugin_cf = _compute_frontier_and_counterfactual(steps, pricing, config, arm, cost["usd"])
+    frontier_steps, plugin_cf = _compute_frontier_and_counterfactual(steps, pricing, config, arm, cost["usd"], meta=meta)
     cost["frontierSteps"] = frontier_steps
     cost["maxBilledInput"] = max_billed_input
     orch = _orchestration_stats(cell, root_ids, steps, sessions) if config["arms"][arm].get("orchestrated") else None
@@ -231,6 +372,12 @@ def collect(cell: Path, pricing_path: Path | None = None) -> dict:
         "rubric": rubric,
         "models": meta.get("models"),
     }
+    if meta.get("pluginVersion") is not None:
+        record["pluginVersion"] = meta.get("pluginVersion")
+    if meta.get("resolvedModels") is not None:
+        record["resolvedModels"] = meta.get("resolvedModels")
+    if meta.get("suiteConfigSha256") is not None:
+        record["suiteConfigSha256"] = meta.get("suiteConfigSha256")
     if cost["unpriced"]:
         record["costWarning"] = "unpriced models: " + ", ".join(cost["unpriced"])
     write_json(cell / "record.json", record)

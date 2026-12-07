@@ -1,8 +1,8 @@
 {
- "_comment": "The ONE price table used for every arm. USD per 1M tokens. Keys are 'provider/model' or bare 'model' as DSH reports them. Freeze before the first run; its sha256 is stored in every record. Prefilled with the price table shipped in dsh-orchestrator 0.8.2 (verified by its author on 2026-12-03); re-check the two models you use against the vendors' price pages.",
+ "_comment": "The ONE price table used for every arm. USD per 1M tokens. Keys are 'provider/model' or bare 'model' as DSH reports them. Freeze before the first run; its sha256 is stored in every record. Prefilled with the price table shipped in dsh-orchestrator 0.8.4 (verified by its author on 2026-12-03); re-check the two models you use against the vendors' price pages.",
  "currency": "USD",
  "unit": "per 1M tokens",
- "source": "dsh-orchestrator v0.8.2 src/pricing.js (OFFICIAL_MODEL_PRICING and PROVIDER_MODEL_PRICING), extracted 2026-12-05",
+ "source": "dsh-orchestrator v0.8.4 src/pricing.js (OFFICIAL_MODEL_PRICING and PROVIDER_MODEL_PRICING), synced 2026-12-07",
  "models": {
   "gpt-6.2-sol": {
    "input": 2.0,
@@ -203,6 +203,13 @@
    "cacheRead": 0.025,
    "cacheWrite": 0.1,
    "output": 0.4,
+   "source": "OpenAI Official"
+  },
+  "o3": {
+   "input": 2.0,
+   "cacheRead": 0.5,
+   "cacheWrite": 2.0,
+   "output": 8.0,
    "source": "OpenAI Official"
   },
   "o3-mini": {

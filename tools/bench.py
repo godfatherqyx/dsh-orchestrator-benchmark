@@ -110,7 +110,17 @@ def cmd_verify(args):
 
 def cmd_collect(args):
     from benchlib.collect import collect
-    collect(Path(args.cell), pricing_path=Path(args.pricing).expanduser() if args.pricing else None)
+    target = Path(args.cell).expanduser()
+    pricing = Path(args.pricing).expanduser() if args.pricing else None
+    if args.all or (not (target / "meta.json").is_file() and any(target.glob("*/*/run-*/meta.json"))):
+        cells = sorted(p.parent for p in target.glob("*/*/run-*/meta.json"))
+        if not cells:
+            raise BenchError(f"No cells found under {target}")
+        for cell_dir in cells:
+            collect(cell_dir, pricing_path=pricing)
+        log(f"re-collected {len(cells)} cells under {target}")
+    else:
+        collect(target, pricing_path=pricing)
 
 
 def cmd_report(args):
@@ -180,9 +190,10 @@ def main(argv=None):
     s.add_argument("workspace")
     s.add_argument("--out", default="verify-out")
     s.set_defaults(func=cmd_verify)
-    s = sub.add_parser("collect", help="(re)build record.json for a cell")
-    s.add_argument("cell")
+    s = sub.add_parser("collect", help="(re)build record.json for a cell or results directory")
+    s.add_argument("cell", help="cell path, or results directory with --all")
     s.add_argument("--pricing", help="optional alternative pricing.json for re-costing")
+    s.add_argument("--all", action="store_true", help="re-collect every cell under the given results directory")
     s.set_defaults(func=cmd_collect)
     s = sub.add_parser("report", help="aggregate all records")
     s.add_argument("--results")

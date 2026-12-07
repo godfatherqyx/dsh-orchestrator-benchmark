@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from benchlib.common import all_task_ids, cache_dir, golden_dir, load_task, copy_tree, remove_tree  # noqa: E402
+from benchlib.common import all_task_ids, cache_dir, golden_dir, load_task, copy_tree, remove_tree, run as common_run  # noqa: E402
 from benchlib.workspace import apply_patch, export_tree  # noqa: E402
 from benchlib.verify import changed_files  # noqa: E402
 
@@ -38,7 +38,7 @@ READ_ONLY_CHECKS = {  # checks that only read files, safe to run without install
 
 
 def sh(*args, cwd=None):
-    return subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return common_run(list(args), cwd=cwd)
 
 
 def patch_paths(patch: Path) -> list[str]:

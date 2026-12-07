@@ -71,6 +71,16 @@ Arms A and B have no delegations; their rework fields are empty, not zero.
 
 The verifyCommand runs the repository's own test suites on a scratch copy of the final workspace, with the existing tests restored from the start snapshot. A **broken existing test** is a calibrated pass-to-pass test (it passed at the start and with the upstream fix, in every calibration repeat) that fails. Recorded per cell as `sideEffects.brokenExistingTests` and the list of test IDs; the report counts runs with at least one. Type checks, builds, lint and format checks that are part of a task's suites count the same way. Flaky tests found by calibration are excluded from both lists, so they cannot create false side effects.
 
+## Counterfactual calibration & provenance
+
+For Arm C, `collect.py` computes `pluginCounterfactual` using the same formula as `dsh-orchestrator` v0.8.4 (`calculateOrchestratorSavings` in `src/pricing.js`):
+
+- Steps are grouped by session (`sid`) so independent isolated Workers never interleave cache hits with the root Planner session.
+- `plannerSteadyHitUsed` measures the Planner's own same-route steady cache hit rate and is used when estimating counterfactual Planner-only costs on switches and Executor steps; pure `self` / non-switch Planner steps preserve their exact recorded tokens (including cold-start `cacheWrite`), so pure `self` runs report `estSavedUsd = 0`.
+- When at least 3 Planner steps have `output > 0`, counterfactual Executor output tokens are capped at `1.5×` the Planner's mean output (`executorCfOutputCap`) to prevent verbose small models from inflating estimated Planner-only cost.
+- `switchTaxUsd` and `orchestrationTaxUsd` (`switchTax + reviewer + rework`) are recorded alongside `plannerOnlyUsd` (`formulaVersion: "0.8.4"`).
+- `meta.json` and `record.json` store `pluginVersion`, `resolvedModels`, `suiteConfigSha256`, and `pricingSha256`; `report.py` checks these across cells and emits a warning if mixed versions or pricing hashes are detected.
+
 ## Wall time
 
 `finish --wall-seconds` records the time from sending the prompt to the end of the run. Reported, not used in pass or cost.
