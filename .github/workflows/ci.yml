@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run tooling self-tests
+        run: python3 -m unittest discover -s tools/selftest -v
+      - name: Compile-check Python tooling
+        run: python3 -m compileall -q tools
+      - name: Validate config and task JSON files
+        run: |
+          python3 -c '
+          import json, pathlib
+          for p in [*pathlib.Path("config").glob("*.json"), *pathlib.Path("tasks").glob("*/task.json")]:
+              json.loads(p.read_text(encoding="utf-8"))
+          print("All JSON configs valid.")
+          '

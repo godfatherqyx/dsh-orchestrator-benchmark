@@ -12,8 +12,10 @@ import random
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -22,23 +24,29 @@ from .collect import collect
 from .common import (
     CONFIG_DIR,
     IGNORED_DIRS,
+    SUITE_ROOT,
     BenchError,
     all_task_ids,
+    campaign_root,
+    copy_tree,
     detect_plugin_version,
     golden_dir,
+    host_environment,
     load_json,
     load_suite_config,
     load_task,
     log,
     now_iso,
+    remove_tree,
+    results_root_for,
     runs_root,
     sha256_file,
+    suite_git_commit,
     write_json,
 )
 from .cost import load_pricing
 from .usage import meter
 from .verify import verify
-from .workspace import reset_run
 
 DEFAULT_APP = "/Applications/DeepSeek Harness.app"
 
@@ -84,12 +92,62 @@ def _drop_dead_local_proxy(env: dict[str, str]) -> None:
             env.pop(name, None)
 
 
-def build_dsh_env() -> dict[str, str]:
+_PROVIDER_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "openai": ("OPENAI",),
+    "workbuddy": ("WORKBUDDY",),
+    "qwen": ("DASHSCOPE", "QWEN", "BAILIAN"),
+    "bailian": ("DASHSCOPE", "QWEN", "BAILIAN"),
+    "dashscope": ("DASHSCOPE", "QWEN", "BAILIAN"),
+    "hunyuan": ("HUNYUAN", "TOKENHUB", "TENCENT"),
+    "tokenhub": ("HUNYUAN", "TOKENHUB", "TENCENT"),
+    "tencent": ("HUNYUAN", "TOKENHUB", "TENCENT"),
+    "deepseek": ("DEEPSEEK",),
+    "anthropic": ("ANTHROPIC", "CLAUDE"),
+    "claude": ("ANTHROPIC", "CLAUDE"),
+    "google": ("GEMINI", "GOOGLE"),
+    "gemini": ("GEMINI", "GOOGLE"),
+    "zhipu": ("ZHIPU", "GLM", "ZAI"),
+    "glm": ("ZHIPU", "GLM", "ZAI"),
+    "moonshot": ("MOONSHOT", "KIMI"),
+    "kimi": ("MOONSHOT", "KIMI"),
+    "minimax": ("MINIMAX",),
+    "mimo": ("MIMO", "XIAOMI"),
+    "xiaomi": ("MIMO", "XIAOMI"),
+    "step": ("STEP",),
+}
+
+
+def _provider_key_prefixes(providers: set[str]) -> set[str]:
+    prefixes: set[str] = set()
+    for raw in providers:
+        low = (raw or "").strip().lower()
+        if not low:
+            continue
+        for k, vals in _PROVIDER_KEY_ALIASES.items():
+            if k in low:
+                prefixes.update(vals)
+        for part in re.split(r"[-_/:]+", low):
+            if len(part) >= 2:
+                prefixes.add(part.upper())
+    return prefixes
+
+
+def build_dsh_env(providers: set[str] | None = None, extra_env_keys: set[str] | None = None) -> dict[str, str]:
     env = dict(os.environ)
     home = Path(env.get("DSH_HOME") or "~/.dsh").expanduser()
     env["DSH_HOME"] = str(home)
-    for k, v in load_api_keys(home).items():
-        env.setdefault(k, v)
+    if env.get("DSH_PASS_CREDENTIALS", "").strip().lower() != "none":
+        all_keys = load_api_keys(home)
+        if providers is None:
+            for k, v in all_keys.items():
+                env.setdefault(k, v)
+        else:
+            prefixes = _provider_key_prefixes(providers)
+            allowed = extra_env_keys or set()
+            for k, v in all_keys.items():
+                ku = k.upper()
+                if k in allowed or any(p in ku for p in prefixes):
+                    env.setdefault(k, v)
     env.pop("ELECTRON_RUN_AS_NODE", None)
     _drop_dead_local_proxy(env)
     return env
@@ -238,6 +296,98 @@ def _resolved_models_snapshot(config: dict) -> dict:
     }
 
 
+def _arm_providers(arm: str, config: dict) -> set[str]:
+    resolved = resolve_arm_models(arm, config, allow_placeholder=True)
+    provs: set[str] = set()
+    sm = resolved.get("sessionModel") or {}
+    if sm.get("provider"):
+        provs.add(str(sm["provider"]))
+    pc = resolved.get("pluginConfig") or {}
+    for key in ("plannerProvider", "executorProvider", "fallbackExecutorProvider", "reviewerProvider"):
+        if pc.get(key):
+            provs.add(str(pc[key]))
+    return provs
+
+
+def _create_isolated_sandbox(task_id: str) -> Path:
+    base_raw = os.environ.get("BENCH_SANDBOX_ROOT", "").strip()
+    base = Path(base_raw).expanduser() if base_raw else Path(tempfile.gettempdir())
+    base.mkdir(parents=True, exist_ok=True)
+    base_res = base.resolve()
+    suite_res = SUITE_ROOT.resolve()
+    if base_res == suite_res or suite_res in base_res.parents:
+        raise BenchError(f"Sandbox root {base_res} must live outside benchmark checkout {suite_res}")
+    return Path(tempfile.mkdtemp(prefix=f"dsh-bench-{task_id}-", dir=str(base_res)))
+
+
+def _terminate_process_group(proc: subprocess.Popen, grace_s: float = 5.0) -> None:
+    if hasattr(os, "killpg"):
+        try:
+            pgid = os.getpgid(proc.pid)
+            os.killpg(pgid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        except OSError:
+            proc.terminate()
+        try:
+            proc.wait(timeout=grace_s)
+            return
+        except subprocess.TimeoutExpired:
+            try:
+                pgid = os.getpgid(proc.pid)
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                proc.kill()
+            proc.wait()
+            return
+    proc.terminate()
+    try:
+        proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+_HARNESS_ERR_RE = re.compile(
+    r"\b(?:429|rate[_ ]?limit|too many requests|insufficient_quota|quota exceeded|"
+    r"401|403|unauthorized|invalid_api_key|authentication failed|"
+    r"ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|upstream error)\b",
+    re.IGNORECASE,
+)
+
+
+def _detect_harness_error(exit_code: int, ndjson_path: Path) -> str | None:
+    saw_success = False
+    last_err = ""
+    if ndjson_path.is_file():
+        for raw in ndjson_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            typ = str(obj.get("type") or "").lower()
+            err_val = obj.get("error")
+            msg = str(
+                err_val.get("message") if isinstance(err_val, dict)
+                else (err_val or obj.get("message") or obj.get("reason") or "")
+            )
+            if typ in ("final", "result", "done") and not err_val and str(obj.get("status") or "").lower() != "error":
+                saw_success = True
+            if typ == "error" or err_val or (msg and _HARNESS_ERR_RE.search(msg)):
+                if msg:
+                    last_err = msg
+                elif typ == "error":
+                    last_err = json.dumps(obj)[:200]
+    if exit_code != 0:
+        return f"dsh exited with code {exit_code}" + (f": {last_err[:200]}" if last_err else "")
+    if last_err and not saw_success and _HARNESS_ERR_RE.search(last_err):
+        return last_err[:240]
+    return None
+
+
 def _extract_session_ids_from_ndjson(ndjson_path: Path) -> list[str]:
     if not ndjson_path.is_file():
         return []
@@ -272,12 +422,14 @@ def run_cell(
     arm: str,
     run_idx: int,
     *,
+    campaign: str | None = None,
     profile: str = "headless",
     providers_patch: Path | None = None,
     permission_mode: str = "workspace-write",
     dry_run: bool = False,
+    keep_workspace: bool = False,
 ) -> dict:
-    """Execute one (task, arm, run) cell end-to-end via headless DSH CLI."""
+    """Execute one (task, arm, run) cell end-to-end via headless DSH CLI in an external sandbox."""
     config = load_suite_config()
     task, tdir = load_task(task_id)
     turns = get_task_turns(task, tdir)
@@ -292,18 +444,33 @@ def run_cell(
             for idx, t in enumerate(turns)
         ]
         plugin_label = plugin_info["label"] if plugin_info else "unknown"
-        log(f"[dry-run] {task['id']} arm={arm} run={run_idx} turns={turn_sizes} profile={profile} permission={permission_mode} plugin={plugin_label}")
+        log(f"[dry-run] {task['id']} arm={arm} run={run_idx} campaign={campaign or 'default'} turns={turn_sizes} profile={profile} permission={permission_mode} plugin={plugin_label}")
         print(patch_yaml)
-        return {"dryRun": True, "task": task["id"], "arm": arm, "run": run_idx, "turns": turn_sizes, "patchYaml": patch_yaml, "pluginVersion": plugin_info}
+        return {"dryRun": True, "task": task["id"], "arm": arm, "run": run_idx, "campaign": campaign, "turns": turn_sizes, "patchYaml": patch_yaml, "pluginVersion": plugin_info}
 
-    cell = reset_run(task["id"], arm, run_idx)
-    storage_dir = cell / "plugin-storage"
-    storage_dir.mkdir(parents=True, exist_ok=True)
+    if arm not in config["arms"]:
+        raise BenchError(f"Unknown arm '{arm}'. Arms: {', '.join(config['arms'])}")
+    golden = golden_dir(task["id"], config)
+    if not golden.exists():
+        raise BenchError(f"No golden workspace for {task['id']}; run: bench.py prepare {task['id']}")
+
+    results_dir = (runs_root(config) / "campaigns" / campaign / "results") if campaign else (runs_root(config) / "results")
+    cell = results_dir / task["id"] / arm / f"run-{run_idx}"
+    if (cell / "record.json").is_file() or (cell / "workspace").exists():
+        raise BenchError(f"{cell} already exists; results are never overwritten. Use a new run index.")
+    cell.mkdir(parents=True, exist_ok=True)
+
+    sandbox_root = _create_isolated_sandbox(task["id"])
+    sandbox_ws = sandbox_root / "workspace"
+    sandbox_storage = sandbox_root / "plugin-storage"
+    sandbox_storage.mkdir(parents=True, exist_ok=True)
+
+    copy_tree(golden, sandbox_ws)
     patch_file = cell / "arm-patch.yml"
-    patch_file.write_text(build_arm_patch_yaml(arm, config, storage_dir), encoding="utf-8")
+    patch_file.write_text(build_arm_patch_yaml(arm, config, sandbox_storage), encoding="utf-8")
 
     prefix, extra_env = resolve_dsh_cli()
-    env = build_dsh_env()
+    env = build_dsh_env(providers=_arm_providers(arm, config))
     env.update(extra_env)
 
     base_argv = list(prefix) + ["--profile", profile]
@@ -312,19 +479,28 @@ def run_cell(
     base_argv += ["--patch", str(patch_file), "--json", "--permission-mode", permission_mode]
 
     pricing, pricing_sha = load_pricing()
-    meta = load_json(cell / "meta.json")
-    meta.update({
+    timeout_min = float(config["timeouts"]["perTaskMinutes"])
+    meta = {
+        "task": task["id"],
+        "arm": arm,
+        "run": run_idx,
+        "campaignId": campaign,
+        "workspace": str(sandbox_ws),
+        "isolatedSandbox": True,
+        "createdAt": now_iso(),
         "status": "running",
         "startedAt": now_iso(),
         "pricingSha256": pricing_sha,
         "suiteConfigSha256": sha256_file(CONFIG_DIR / "suite.json"),
+        "suiteCommit": suite_git_commit(),
+        "hostEnv": host_environment(),
         "pluginVersion": plugin_info,
         "resolvedModels": _resolved_models_snapshot(config),
         "budgetCapUsd": config["budget"]["perTaskUsd"],
-        "timeoutMinutes": config["timeouts"]["perTaskMinutes"],
+        "timeoutMinutes": timeout_min,
         "models": config["arms"][arm].get("models"),
         "turnsTotal": len(turns),
-    })
+    }
     write_json(cell / "meta.json", meta)
 
     stop_file = cell / "STOP"
@@ -334,11 +510,11 @@ def run_cell(
 
     def _run_meter():
         meter_result["code"] = meter(
-            storage_dir,
+            sandbox_storage,
             cell,
             pricing,
             float(config["budget"]["perTaskUsd"]),
-            float(config["timeouts"]["perTaskMinutes"]),
+            timeout_min,
             stop_file=stop_file,
         )
 
@@ -349,92 +525,109 @@ def run_cell(
     transcript_dir.mkdir(parents=True, exist_ok=True)
 
     t0 = time.monotonic()
+    timeout_s = timeout_min * 60 if timeout_min > 0 else 0.0
     outcome = "completed"
+    harness_error: str | None = None
     session_id: str | None = None
     turns_completed = 0
     turn_wall_seconds: list[float] = []
     last_exit_code = 0
 
     try:
-        for idx, turn_spec in enumerate(turns):
-            prompt_text = assemble_turn_prompt(tdir, cell / "workspace", turn_spec)
-            turn_argv = list(base_argv)
-            if session_id:
-                turn_argv += ["--session-id", session_id]
-            turn_argv.append("-")
-            ndjson_path = transcript_dir / (
-                "dsh-events.ndjson" if len(turns) == 1 else f"turn-{turn_spec.get('id', idx + 1)}-events.ndjson"
-            )
-            turn_t0 = time.monotonic()
-            proc = subprocess.Popen(
-                turn_argv,
-                cwd=str(cell / "workspace"),
-                env=env,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-            )
-            assert proc.stdin is not None
-            proc.stdin.write(prompt_text)
-            proc.stdin.close()
+        try:
+            for idx, turn_spec in enumerate(turns):
+                prompt_text = assemble_turn_prompt(tdir, sandbox_ws, turn_spec)
+                turn_argv = list(base_argv)
+                if session_id:
+                    turn_argv += ["--session-id", session_id]
+                turn_argv.append("-")
+                ndjson_path = transcript_dir / (
+                    "dsh-events.ndjson" if len(turns) == 1 else f"turn-{turn_spec.get('id', idx + 1)}-events.ndjson"
+                )
+                turn_t0 = time.monotonic()
+                proc = subprocess.Popen(
+                    turn_argv,
+                    cwd=str(sandbox_ws),
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors="replace",
+                    start_new_session=True,
+                )
+                assert proc.stdin is not None
+                proc.stdin.write(prompt_text)
+                proc.stdin.close()
 
-            def _drain_stdout(p=proc, out_p=ndjson_path):
-                assert p.stdout is not None
-                with open(out_p, "w", encoding="utf-8") as fh:
-                    for line in p.stdout:
-                        fh.write(line)
-                        fh.flush()
+                def _drain_stdout(p=proc, out_p=ndjson_path):
+                    assert p.stdout is not None
+                    with open(out_p, "w", encoding="utf-8") as fh:
+                        for line in p.stdout:
+                            fh.write(line)
+                            fh.flush()
 
-            drain_thread = threading.Thread(target=_drain_stdout, daemon=True)
-            drain_thread.start()
+                drain_thread = threading.Thread(target=_drain_stdout, daemon=True)
+                drain_thread.start()
 
-            while proc.poll() is None:
-                if not meter_thread.is_alive() and meter_result["code"] in (3, 4):
-                    outcome = "budget_exceeded" if meter_result["code"] == 3 else "timeout"
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
+                while proc.poll() is None:
+                    if not meter_thread.is_alive() and meter_result["code"] in (3, 4):
+                        outcome = "budget_exceeded" if meter_result["code"] == 3 else "timeout"
+                        _terminate_process_group(proc)
+                        break
+                    if timeout_s > 0 and (time.monotonic() - t0) >= timeout_s:
+                        outcome = "timeout"
+                        _terminate_process_group(proc)
+                        break
+                    time.sleep(0.5)
+
+                drain_thread.join(timeout=5)
+                turn_wall_seconds.append(round(time.monotonic() - turn_t0, 1))
+                last_exit_code = proc.returncode or 0
+                if outcome != "completed":
                     break
-                time.sleep(0.5)
+                he = _detect_harness_error(last_exit_code, ndjson_path)
+                if he:
+                    outcome = "harness_error"
+                    harness_error = he
+                    log(f"harness_error for {task['id']} {arm} run-{run_idx} turn-{idx + 1}: {he}")
+                    break
+                turns_completed += 1
+                if not session_id:
+                    sids = _extract_session_ids_from_ndjson(ndjson_path)
+                    if sids:
+                        session_id = sids[0]
+        finally:
+            stop_file.write_text(now_iso() + "\n", encoding="utf-8")
+            meter_thread.join(timeout=5)
 
-            drain_thread.join(timeout=5)
-            turn_wall_seconds.append(round(time.monotonic() - turn_t0, 1))
-            last_exit_code = proc.returncode or 0
-            if outcome != "completed":
-                break
-            turns_completed += 1
-            if last_exit_code != 0:
-                log(f"warning: DSH exited with code {last_exit_code} for {task['id']} {arm} run-{run_idx} turn-{idx + 1}")
-            if not session_id:
-                sids = _extract_session_ids_from_ndjson(ndjson_path)
-                if sids:
-                    session_id = sids[0]
+        wall_seconds = round(time.monotonic() - t0, 1)
+        meta = load_json(cell / "meta.json")
+        meta.update({
+            "status": "finished",
+            "outcome": outcome,
+            "finishedAt": now_iso(),
+            "wallSeconds": wall_seconds,
+            "turnsCompleted": turns_completed,
+            "turnWallSeconds": turn_wall_seconds,
+            "exitCode": last_exit_code,
+        })
+        if harness_error:
+            meta["harnessError"] = harness_error
+        if session_id:
+            meta["rootSessionIds"] = [session_id]
+        write_json(cell / "meta.json", meta)
+
+        cell_storage = cell / "plugin-storage"
+        if sandbox_storage.is_dir():
+            shutil.copytree(sandbox_storage, cell_storage, dirs_exist_ok=True)
+        if outcome != "harness_error":
+            verify(task["id"], sandbox_ws, cell / "verify")
+        if keep_workspace:
+            copy_tree(sandbox_ws, cell / "workspace")
+        return collect(cell)
     finally:
-        stop_file.write_text(now_iso() + "\n", encoding="utf-8")
-        meter_thread.join(timeout=5)
-
-    wall_seconds = round(time.monotonic() - t0, 1)
-    meta = load_json(cell / "meta.json")
-    meta.update({
-        "status": "finished",
-        "outcome": outcome,
-        "finishedAt": now_iso(),
-        "wallSeconds": wall_seconds,
-        "turnsCompleted": turns_completed,
-        "turnWallSeconds": turn_wall_seconds,
-        "exitCode": last_exit_code,
-    })
-    if session_id:
-        meta["rootSessionIds"] = [session_id]
-    write_json(cell / "meta.json", meta)
-
-    verify(task["id"], cell / "workspace", cell / "verify")
-    return collect(cell)
+        remove_tree(sandbox_root)
 
 
 def _total_recorded_usd(results_dir: Path) -> float:
@@ -453,11 +646,75 @@ def _total_recorded_usd(results_dir: Path) -> float:
     return round(total, 6)
 
 
+def _prepare_campaign_manifest(campaign: str, config: dict, profile: str) -> None:
+    croot = runs_root(config) / "campaigns" / campaign
+    manifest_path = croot / "campaign.json"
+    cur_suite_sha = sha256_file(CONFIG_DIR / "suite.json")
+    _, cur_pricing_sha = load_pricing()
+    cur_plugin = detect_plugin_version(profile)
+    cur_plugin_label = cur_plugin["label"] if isinstance(cur_plugin, dict) else ""
+    if manifest_path.is_file():
+        manifest = load_json(manifest_path)
+        if manifest.get("suiteConfigSha256") != cur_suite_sha:
+            raise BenchError(f"Campaign '{campaign}' config drift: suite.json SHA changed ({manifest.get('suiteConfigSha256')} != {cur_suite_sha}). Refusing --resume.")
+        if manifest.get("pricingSha256") != cur_pricing_sha:
+            raise BenchError(f"Campaign '{campaign}' pricing drift: pricing.json SHA changed. Refusing --resume.")
+        prev_plugin = (manifest.get("pluginVersion") or {}).get("label") if isinstance(manifest.get("pluginVersion"), dict) else ""
+        if prev_plugin and cur_plugin_label and prev_plugin != cur_plugin_label:
+            raise BenchError(f"Campaign '{campaign}' plugin drift: {prev_plugin} != {cur_plugin_label}. Refusing --resume.")
+        return
+    croot.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(CONFIG_DIR / "suite.json", croot / "frozen-suite.json")
+    shutil.copy2(CONFIG_DIR / "pricing.json", croot / "frozen-pricing.json")
+    write_json(manifest_path, {
+        "campaignId": campaign,
+        "createdAt": now_iso(),
+        "suiteConfigSha256": cur_suite_sha,
+        "pricingSha256": cur_pricing_sha,
+        "suiteCommit": suite_git_commit(),
+        "pluginVersion": cur_plugin,
+        "resolvedModels": _resolved_models_snapshot(config),
+    })
+
+
+def _scan_cell_runs(results_dir: Path, tid: str, arm: str) -> tuple[int, int]:
+    """Clean up incomplete runs into `_aborted/` and return `(valid_count, next_run_index)`."""
+    arm_dir = results_dir / tid / arm
+    if not arm_dir.is_dir():
+        return 0, 1
+    valid = 0
+    max_idx = 0
+    aborted_dir = results_dir / "_aborted"
+    for d in sorted(arm_dir.iterdir()):
+        if not d.is_dir() or not d.name.startswith("run-"):
+            continue
+        try:
+            idx = int(d.name.split("-", 1)[1])
+        except ValueError:
+            continue
+        max_idx = max(max_idx, idx)
+        rec_file = d / "record.json"
+        if not rec_file.is_file():
+            aborted_dir.mkdir(parents=True, exist_ok=True)
+            dst = aborted_dir / f"{tid}__{arm}__{d.name}__{int(time.time())}"
+            shutil.move(str(d), str(dst))
+            log(f"[bench] moved interrupted cell to {dst}")
+            continue
+        try:
+            rec = load_json(rec_file)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if rec.get("outcome") != "harness_error":
+            valid += 1
+    return valid, max_idx + 1
+
+
 def run_campaign(
     task_arg: str,
     arm_arg: str,
     run_idx: int | None,
     *,
+    campaign: str | None = None,
     track: str = "all",
     profile: str = "headless",
     providers_patch: Path | None = None,
@@ -465,13 +722,16 @@ def run_campaign(
     dry_run: bool = False,
     seed: int = 42,
     resume: bool = False,
+    keep_workspace: bool = False,
 ) -> list[dict]:
     config = load_suite_config()
     tasks = all_task_ids(track=None if track == "all" else track) if task_arg == "all" else [load_task(task_arg)[0]["id"]]
     arms = list(config["arms"]) if arm_arg == "all" else [arm_arg]
     runs = [run_idx] if run_idx is not None else list(range(1, int(config["runsPerCell"]) + 1))
 
-    results_dir = runs_root(config) / "results"
+    results_dir = (runs_root(config) / "campaigns" / campaign / "results") if campaign else (runs_root(config) / "results")
+    if campaign and not dry_run:
+        _prepare_campaign_manifest(campaign, config, profile)
     total_cap = float((config.get("budget") or {}).get("totalUsd") or 0)
 
     rng = random.Random(seed)
@@ -484,10 +744,21 @@ def run_campaign(
             a_order = list(arms)
             rng.shuffle(a_order)
             for arm in a_order:
+                actual_run_idx = r
                 if not dry_run:
-                    if resume and (results_dir / tid / arm / f"run-{r}" / "record.json").is_file():
-                        log(f"[bench] skipping completed cell: {tid} arm={arm} run-{r}")
-                        continue
+                    if resume:
+                        valid_count, next_idx = _scan_cell_runs(results_dir, tid, arm)
+                        if run_idx is None and valid_count >= r:
+                            log(f"[bench] skipping completed cell: {tid} arm={arm} (valid={valid_count} >= {r})")
+                            continue
+                        if run_idx is not None and (results_dir / tid / arm / f"run-{r}" / "record.json").is_file():
+                            prev_rec = load_json(results_dir / tid / arm / f"run-{r}" / "record.json")
+                            if prev_rec.get("outcome") != "harness_error":
+                                log(f"[bench] skipping completed cell: {tid} arm={arm} run-{r}")
+                                continue
+                            actual_run_idx = next_idx
+                        elif (results_dir / tid / arm / f"run-{r}").exists() or next_idx > r:
+                            actual_run_idx = max(r, next_idx)
                     if total_cap > 0:
                         spent = _total_recorded_usd(results_dir)
                         if spent >= total_cap:
@@ -495,11 +766,13 @@ def run_campaign(
                             stop_campaign = True
                             break
                 records.append(run_cell(
-                    tid, arm, r,
+                    tid, arm, actual_run_idx,
+                    campaign=campaign,
                     profile=profile,
                     providers_patch=providers_patch,
                     permission_mode=permission_mode,
                     dry_run=dry_run,
+                    keep_workspace=keep_workspace,
                 ))
             if stop_campaign:
                 break

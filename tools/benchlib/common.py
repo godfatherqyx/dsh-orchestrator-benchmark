@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -216,3 +217,33 @@ def golden_dir(task_id: str, config: dict | None = None) -> Path:
 
 def cache_dir(config: dict | None = None) -> Path:
     return runs_root(config) / "cache"
+
+
+def campaign_root(campaign: str, config: dict | None = None) -> Path:
+    return runs_root(config) / "campaigns" / campaign
+
+
+def results_root_for(config: dict | None = None, campaign: str | None = None) -> Path:
+    return (campaign_root(campaign, config) / "results") if campaign else (runs_root(config) / "results")
+
+
+def suite_git_commit() -> dict:
+    rev = run(["git", "-C", str(SUITE_ROOT), "rev-parse", "--short", "HEAD"])
+    st = run(["git", "-C", str(SUITE_ROOT), "status", "--porcelain"])
+    commit = (rev.stdout or "").strip() if rev.returncode == 0 else None
+    dirty = bool((st.stdout or "").strip()) if st.returncode == 0 else False
+    return {"commit": commit or None, "dirty": dirty}
+
+
+def host_environment() -> dict:
+    out = {
+        "os": platform.system(),
+        "release": platform.release(),
+        "arch": platform.machine(),
+        "python": platform.python_version(),
+    }
+    for key, cmd in (("node", ["node", "--version"]), ("git", ["git", "--version"])):
+        proc = run(cmd)
+        if proc.returncode == 0:
+            out[key] = (proc.stdout or "").strip()
+    return out

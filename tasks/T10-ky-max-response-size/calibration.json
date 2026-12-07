@@ -2,7 +2,7 @@
   "task": "T10-ky-max-response-size",
   "status": "valid",
   "problems": [],
-  "calibratedAt": "2026-12-05T20:58:11+0800",
+  "calibratedAt": "2026-12-07T17:19:35+0800",
   "repeats": 2,
   "f2p": [
     "ava::response-size \u203a HTTP error bodies within the limit retain their data",
@@ -1008,13 +1008,11 @@
     "ava::type-guards \u203a error names can be customized without changing instance type guards",
     "build"
   ],
-  "flaky": [
-    "ava::/private/var/folders/sf/t133mpq14hl58x6qz9wnqj6w0000gn/T/bench-verify-T10-ky-max-response-size-fh80s_oq/ws/test/response-size.ts:4",
-    "ava::/private/var/folders/sf/t133mpq14hl58x6qz9wnqj6w0000gn/T/bench-verify-T10-ky-max-response-size-u_iiwbe2/ws/test/response-size.ts:4"
-  ],
+  "flaky": [],
   "brokenByReference": [],
   "failingInBoth": [
-    "ava::test/response-size.ts exited with a non-zero exit code: 1"
+    "ava::test/response-size.ts exited with a non-zero exit code: 1",
+    "ava::test/response-size.ts:4"
   ],
   "excluded": [],
   "baselineChecks": [],

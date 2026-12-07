@@ -1,0 +1,23 @@
+# Changelog
+
+## 1.3.0
+
+- **External sandbox isolation (B1)**: `run_cell` now executes each cell inside a fresh temporary directory outside the benchmark checkout (`/tmp/dsh-bench-...` or `$BENCH_SANDBOX_ROOT`) with isolated `plugin-storage`, preventing cross-arm or `tasks/` reads.
+- **Harness error classification & retry indexing (B2)**: Non-zero exits and provider/auth errors (HTTP 429, 401/403, network/upstream failures) are classified as `outcome: "harness_error"`, excluded from arm pass/cost averages, and retried under the next run index on `--resume`.
+- **Per-campaign isolation & drift guard (B3)**: Added `--campaign <id>` to `run`, `report`, and `rubric`, freezing `campaign.json` / `frozen-suite.json` / `frozen-pricing.json`, moving incomplete runs to `_aborted/`, and refusing `--resume` on config/pricing/plugin drift.
+- **Process-group cleanup & resilient meter (B4)**: `subprocess.Popen(..., start_new_session=True)` + `os.killpg` cleanup, driver-side timeout deadline, and `try/except` protection in `usage.meter`.
+- **Scoped credentials & transcript audit (B5)**: `build_dsh_env` exports only keys matching active arm providers; `collect` scans transcripts for secret patterns and out-of-workspace path reads.
+- **TAP temp-path normalization (B6)**: `parse_tap` strips temporary verification workspace prefixes before merging test IDs; re-calibrated `T10`.
+- **Host environment provenance, report metrics & CI (B7, B8, B11)**: Updated `environment.mode` to `"host"`, recorded `hostEnv`/`suiteCommit`, added `$/pass` (`costPerPassUsd`) and `harnessErrors` to `report.md`, synced docs, and added GitHub Actions CI.
+
+## 1.2.0
+
+- Aligned `collect.py` counterfactual formula (`v0.8.4` parity), added `collect --all`, `o3` pricing parity, and provenance warnings.
+
+## 1.1.0
+
+- Added headless `bench.py run` driver, `E01`/`E02` extension track, `--resume`, `totalUsd` guard, and `T07`/`T08` hardened checks.
+
+## 1.0.0
+
+- Initial calibrated 10-task benchmark suite (`T01`–`T10`).

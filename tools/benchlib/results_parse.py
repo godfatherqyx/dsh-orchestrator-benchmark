@@ -74,8 +74,26 @@ def parse_jest(path: Path, workspace: Path | None = None) -> dict:
 _TAP_LINE = re.compile(r"^(not ok|ok)\b\s*\d*\s*-?\s*(.*?)\s*$")
 
 
-def parse_tap(text: str) -> dict:
+def _workspace_prefixes(workspace: Path | None) -> list[str]:
+    if not workspace:
+        return []
+    prefixes: list[str] = []
+    seen: set[str] = set()
+    for base in (str(workspace), str(workspace.resolve())):
+        for cand in (base, f"/private{base}" if base.startswith("/var/") else (base[len("/private"):] if base.startswith("/private/var/") else "")):
+            if not cand:
+                continue
+            norm = cand.rstrip("/") + "/"
+            if norm not in seen:
+                seen.add(norm)
+                prefixes.append(norm)
+    prefixes.sort(key=len, reverse=True)
+    return prefixes
+
+
+def parse_tap(text: str, workspace: Path | None = None) -> dict:
     results: dict = {}
+    prefixes = _workspace_prefixes(workspace)
     for raw in text.splitlines():
         line = raw.rstrip()
         m = _TAP_LINE.match(line)
@@ -96,7 +114,11 @@ def parse_tap(text: str) -> dict:
             status = PASS if ok else FAIL
         if not desc:
             continue
-        _merge(results, desc.strip(), status)
+        cleaned = desc.strip()
+        for pref in prefixes:
+            if pref in cleaned:
+                cleaned = cleaned.replace(pref, "")
+        _merge(results, cleaned, status)
     return results
 
 
@@ -109,7 +131,7 @@ def parse_suite(kind: str, suite_id: str, stdout: str, returncode: int, result_f
     elif kind == "jest":
         res = parse_jest(result_file, workspace)
     elif kind == "tap":
-        res = parse_tap(stdout)
+        res = parse_tap(stdout, workspace)
     else:
         raise ValueError(f"Unknown suite kind {kind}")
     prefixed = {f"{suite_id}::{k}": v for k, v in res.items()}

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 
 from .common import BenchError, load_json, load_suite_config, load_task, log, now_iso, write_json
@@ -326,6 +327,54 @@ def _compute_frontier_and_counterfactual(steps: list[dict], pricing: dict, confi
     }
 
 
+_SECRET_PATTERNS = (
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "[REDACTED_KEY]"),
+    (re.compile(r"\bghp_[A-Za-z0-9]{20,}"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bAIza[A-Za-z0-9_-]{20,}"), "[REDACTED_GKEY]"),
+    (re.compile(r"(Authorization:\s*Bearer\s+)[^\s\"']+", re.IGNORECASE), r"\1[REDACTED]"),
+)
+_LEAK_STATIC_RE = re.compile(
+    r"(?:reference/solution\.patch|hidden/tests\.patch|calibration\.json|dsh-benchmark/tasks|/runs/campaigns/|"
+    r"(?:ls|cat|grep|rg|find|head|tail|sed|awk|cp|mv)\s+[^\n]*(?:\.\./){3,})"
+)
+_SIBLING_ARM_RE = re.compile(r"/runs/results/([^/\s\"']+)/([ABC])/")
+
+
+def redact_secrets(text: str) -> tuple[str, int]:
+    count = 0
+    out = text
+    for pat, repl in _SECRET_PATTERNS:
+        out, n = pat.subn(repl, out)
+        count += n
+    return out, count
+
+
+def audit_transcripts(cell: Path, task_id: str = "", arm: str = "") -> dict:
+    tdir = cell / "transcript"
+    files = sorted(tdir.glob("*.ndjson")) if tdir.is_dir() else []
+    hits: list[str] = []
+    secret_count = 0
+    for f in files:
+        txt = f.read_text(encoding="utf-8", errors="replace")
+        _, sc = redact_secrets(txt)
+        secret_count += sc
+        for m in _LEAK_STATIC_RE.finditer(txt):
+            val = m.group(0)
+            if val not in hits:
+                hits.append(val)
+        for m2 in _SIBLING_ARM_RE.finditer(txt):
+            if (task_id and m2.group(1) != task_id) or (arm and m2.group(2) != arm):
+                val = m2.group(0)
+                if val not in hits:
+                    hits.append(val)
+    return {
+        "filesScanned": len(files),
+        "leakageSuspected": bool(hits),
+        "leakageHits": hits[:20],
+        "secretLeakCount": secret_count,
+    }
+
+
 def collect(cell: Path, pricing_path: Path | None = None) -> dict:
     cell = cell.resolve()
     meta = load_json(cell / "meta.json")
@@ -342,7 +391,7 @@ def collect(cell: Path, pricing_path: Path | None = None) -> dict:
     rubric = load_json(rubric_file) if rubric_file.is_file() else None
     outcome = meta.get("outcome", "unknown")
     passed = None
-    if verify is not None:
+    if outcome != "harness_error" and verify is not None:
         if verify.get("needsRubric"):
             passed = bool(verify["automatedPass"] and rubric and rubric.get("pass")) if rubric else None
         else:
@@ -360,6 +409,7 @@ def collect(cell: Path, pricing_path: Path | None = None) -> dict:
     cost["frontierSteps"] = frontier_steps
     cost["maxBilledInput"] = max_billed_input
     orch = _orchestration_stats(cell, root_ids, steps, sessions) if config["arms"][arm].get("orchestrated") else None
+    audit = audit_transcripts(cell, meta.get("task", ""), arm)
     record = {
         "task": meta["task"], "track": track, "arm": arm, "run": meta["run"], "collectedAt": now_iso(),
         "outcome": outcome, "pass": passed,
@@ -371,13 +421,11 @@ def collect(cell: Path, pricing_path: Path | None = None) -> dict:
         "verify": None if verify is None else {k: verify.get(k) for k in ("automatedPass", "pass", "reasons", "changes")},
         "rubric": rubric,
         "models": meta.get("models"),
+        "audit": audit,
     }
-    if meta.get("pluginVersion") is not None:
-        record["pluginVersion"] = meta.get("pluginVersion")
-    if meta.get("resolvedModels") is not None:
-        record["resolvedModels"] = meta.get("resolvedModels")
-    if meta.get("suiteConfigSha256") is not None:
-        record["suiteConfigSha256"] = meta.get("suiteConfigSha256")
+    for k in ("pluginVersion", "resolvedModels", "suiteConfigSha256", "suiteCommit", "hostEnv", "campaignId", "harnessError"):
+        if meta.get(k) is not None:
+            record[k] = meta.get(k)
     if cost["unpriced"]:
         record["costWarning"] = "unpriced models: " + ", ".join(cost["unpriced"])
     write_json(cell / "record.json", record)

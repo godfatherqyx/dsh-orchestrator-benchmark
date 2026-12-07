@@ -103,32 +103,47 @@ def meter(storage: Path, cell: Path, pricing: dict, cap_usd: float, timeout_min:
     code = 0
     with open(usage_path, "a", encoding="utf-8") as fh:
         while True:
-            entries, sessions = read_store(storage)
-            chosen = select_sessions(sessions, entries, root_ids)
-            for k, e in entries.items():
-                if e["sid"] in chosen and k not in seen:
-                    seen.add(k)
-                    meta = sessions.get(e["sid"], {})
-                    fh.write(json.dumps({**e, **{f"session_{m}": v for m, v in meta.items()}}) + "\n")
-            fh.flush()
-            steps = [json.loads(line) for line in usage_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-            cost = price_steps(steps, pricing, strict=False)
-            status.update({"lastPoll": now_iso(), "usd": cost["usd"], "steps": cost["steps"],
-                           "unpriced": cost["unpriced"]})
-            if cost["unpriced"]:
-                status["warning"] = "unpriced models: budget enforcement is incomplete"
-            if cap_usd > 0 and cost["usd"] >= cap_usd:
-                status["outcome"] = "budget_exceeded"
-                code = 3
-                break
-            if timeout_min > 0 and time.time() - started >= timeout_min * 60:
-                status["outcome"] = "timeout"
-                code = 4
-                break
-            if stop_file.exists():
-                status["outcome"] = "stopped"
-                break
-            write_json(cell / "meter.json", status)
+            try:
+                entries, sessions = read_store(storage)
+                chosen = select_sessions(sessions, entries, root_ids)
+                for k, e in entries.items():
+                    if e["sid"] in chosen and k not in seen:
+                        seen.add(k)
+                        meta = sessions.get(e["sid"], {})
+                        fh.write(json.dumps({**e, **{f"session_{m}": v for m, v in meta.items()}}) + "\n")
+                fh.flush()
+                steps = [json.loads(line) for line in usage_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+                cost = price_steps(steps, pricing, strict=False)
+                status.update({"lastPoll": now_iso(), "usd": cost["usd"], "steps": cost["steps"],
+                               "unpriced": cost["unpriced"]})
+                if cost["unpriced"]:
+                    status["warning"] = "unpriced models: budget enforcement is incomplete"
+                if cap_usd > 0 and cost["usd"] >= cap_usd:
+                    status["outcome"] = "budget_exceeded"
+                    code = 3
+                    break
+                if timeout_min > 0 and time.time() - started >= timeout_min * 60:
+                    status["outcome"] = "timeout"
+                    code = 4
+                    break
+                if stop_file.exists():
+                    status["outcome"] = "stopped"
+                    break
+                write_json(cell / "meter.json", status)
+            except Exception as exc:  # noqa: BLE001
+                log(f"warning: meter poll error (retrying): {exc}")
+                status["lastError"] = str(exc)
+                try:
+                    write_json(cell / "meter.json", status)
+                except OSError:
+                    pass
+                if timeout_min > 0 and time.time() - started >= timeout_min * 60:
+                    status["outcome"] = "timeout"
+                    code = 4
+                    break
+                if stop_file.exists():
+                    status["outcome"] = "stopped"
+                    break
             time.sleep(poll_s)
     status["endedAt"] = now_iso()
     write_json(cell / "meter.json", status)

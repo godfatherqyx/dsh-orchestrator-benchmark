@@ -1,7 +1,7 @@
 {
   "_comment": "One shared configuration for all arms. Fill the REPLACE_ME fields, then freeze this file (its hash goes into every run record). Arms differ ONLY in the fields under arms.*.",
   "suiteVersion": "1.0.0",
-  "pluginVersion": "dsh-orchestrator 0.8.4 (commit df35ded)",
+  "pluginVersion": "dsh-orchestrator 0.8.5 (commit c7772d1)",
   "runsPerCell": 3,
   "models": {
     "flagship": {
@@ -91,11 +91,8 @@
     "_note": "Wall-clock limit per run, identical for all arms. A run hitting the limit is stopped and verified as it was left."
   },
   "environment": {
-    "mode": "docker",
-    "images": {
-      "python": "python:3.11-slim-bookworm",
-      "node": "node:22-bookworm-slim"
-    },
+    "mode": "host",
+    "_note": "Runs execute on the host inside isolated external /tmp sandboxes outside the benchmark checkout, and record OS/arch/Python/Node/git versions in every meta.json and record.json.",
     "requiredTools": [
       "git",
       "python3 >= 3.11",

@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from benchlib.common import (BenchError, all_task_ids, load_json, load_suite_config, load_task, log,  # noqa: E402
-                             now_iso, runs_root, write_json)
+                             now_iso, results_root_for, runs_root, write_json)
 
 
 def cmd_list(_args):
@@ -125,15 +125,17 @@ def cmd_collect(args):
 
 def cmd_report(args):
     from benchlib.report import build_report
-    build_report(Path(args.results) if args.results else None)
+    results = Path(args.results) if args.results else (results_root_for(load_suite_config(), args.campaign) if args.campaign else None)
+    build_report(results)
 
 
 def cmd_rubric(args):
     from benchlib import rubric
+    results = results_root_for(load_suite_config(), args.campaign) if args.campaign else None
     if args.action == "packets":
-        rubric.make_packets(args.task, seed=args.seed)
+        rubric.make_packets(args.task, results=results, seed=args.seed)
     else:
-        rubric.score(args.task)
+        rubric.score(args.task, results=results)
 
 
 def cmd_run(args):
@@ -142,6 +144,7 @@ def cmd_run(args):
         args.task,
         args.arm,
         args.run,
+        campaign=args.campaign,
         track=args.track,
         profile=args.profile,
         providers_patch=Path(args.providers_patch).expanduser() if args.providers_patch else None,
@@ -149,6 +152,7 @@ def cmd_run(args):
         dry_run=args.dry_run,
         seed=args.seed,
         resume=args.resume,
+        keep_workspace=args.keep_workspace,
     )
 
 
@@ -197,14 +201,17 @@ def main(argv=None):
     s.set_defaults(func=cmd_collect)
     s = sub.add_parser("report", help="aggregate all records")
     s.add_argument("--results")
+    s.add_argument("--campaign", help="campaign id under runs/campaigns/<id>/results")
     s.set_defaults(func=cmd_report)
     s = sub.add_parser("rubric", help="blinded rubric adjudication for 4.3 tasks")
     s.add_argument("action", choices=["packets", "score"])
     s.add_argument("task")
     s.add_argument("--seed", type=int)
+    s.add_argument("--campaign", help="campaign id under runs/campaigns/<id>/results")
     s.set_defaults(func=cmd_rubric)
-    s = sub.add_parser("run", help="run task(s) via headless DSH CLI with isolated plugin storage")
+    s = sub.add_parser("run", help="run task(s) via headless DSH CLI with isolated external sandbox")
     s.add_argument("task", help="task id/prefix or 'all'")
+    s.add_argument("--campaign", help="isolated campaign id (writes to runs/campaigns/<id>/results)")
     s.add_argument("--track", default="all", choices=["all", "core", "extension"])
     s.add_argument("--arm", default="all", choices=["A", "B", "C", "all"])
     s.add_argument("--run", type=int, default=None, help="run index (default: 1..runsPerCell)")
@@ -213,7 +220,8 @@ def main(argv=None):
     s.add_argument("--permission-mode", default="workspace-write")
     s.add_argument("--dry-run", action="store_true", help="print generated arm-patch.yml without invoking DSH")
     s.add_argument("--seed", type=int, default=42)
-    s.add_argument("--resume", action="store_true", help="skip cells that already have a record.json")
+    s.add_argument("--resume", action="store_true", help="skip completed cells and retry harness_error cells")
+    s.add_argument("--keep-workspace", action="store_true", help="copy final sandbox workspace back into the cell directory")
     s.set_defaults(func=cmd_run)
     args = p.parse_args(argv)
     try:

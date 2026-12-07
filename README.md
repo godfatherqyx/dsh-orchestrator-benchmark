@@ -6,13 +6,13 @@ A controlled comparison of three ways to run the same coding tasks in DeepSeek H
 |---|---|
 | **A** | flagship model end to end |
 | **B** | cheap/free model end to end |
-| **C** | DSH-Orchestrator 0.8.4: flagship Planner + cheap/free Executor (`executionMode: auto`, so inline, isolated and self are all available) |
+| **C** | DSH-Orchestrator 0.8.5: flagship Planner + cheap/free Executor (`executionMode: auto`, so inline, isolated and self are all available) |
 
-This folder contains the task suite and the run-and-recording machinery requested in `docs/requirements-brief.md`. It does not run the evaluation and does not contain results.
+This folder contains the 12-task benchmark suite (10 Core + 2 Extension tasks) and the headless run, verification, and reporting machinery requested in `docs/requirements-brief.md`.
 
 ## Task suite
 
-Ten tasks taken from real changes in three actively maintained open-source repositories. Each task's start snapshot is a pinned upstream commit with its git history stripped. The reference solution is the actual upstream commit, used only for calibration.
+Twelve tasks taken from real changes in three actively maintained open-source repositories (10 Core + 2 Extension). Each task's start snapshot is a pinned upstream commit with its git history stripped. The reference solution is the actual upstream commit, used only for calibration.
 
 | ID | Category | Repo (language) | Upstream change | Expected form | Difficulty |
 |---|---|---|---|---|---|
@@ -55,7 +55,9 @@ Kept separate from the 10-task core summary so the core table stays apples-to-ap
 | E01 | E1 multi-turn | ky (TypeScript) | `T02` split into 3 sequential user turns in one session (`--session-id`) | inline |
 | E02 | E2 high-context | click (Python) | Turn 1 seeds ~420KB repo `contextPack` (>=100K tokens); Turn 2 runs `T06` fix | isolated (`high_context`) |
 
-Automated runner: `python3 tools/bench.py run <task|all> [--track core|extension|all] --arm <A|B|C|all> [--run N] [--dry-run]`.
+Automated runner: `python3 tools/bench.py run <task|all> --campaign <id> [--track core|extension|all] --arm <A|B|C|all> [--run N] [--resume] [--dry-run]`.
+
+Every `run_cell` executes in a fresh external sandbox directory outside this checkout (`$BENCH_SANDBOX_ROOT` or system temp dir), exports only credentials matching the active arm's providers, classifies provider/CLI outages as `harness_error` (preserving completed cells and retrying under the next index), and audits transcripts for out-of-workspace reads or secret patterns.
 
 ## How the brief's constraints are met
 
@@ -83,18 +85,16 @@ python3 tools/bench.py calibrate all        # must report every task as valid be
 python3 -m unittest discover -s tools/selftest -v   # tooling self-tests (synthetic data)
 ```
 
-Then follow docs/PROTOCOL.md for each cell (`reset` → `meter` → run the agent → `finish`), use `bench.py collect <results> --all` if re-scoring, and finish with `bench.py report`.
+Then run `bench.py run all --campaign <id> --arm all --resume` (or follow the manual flow in `docs/PROTOCOL.md`), use `bench.py collect <results> --all` if re-scoring, and finish with `bench.py report --campaign <id>`.
 
-## Validation status (read before running)
+## Validation status
 
-The suite was built in an environment that could not execute the task repositories' code, so **runtime calibration has not been run yet**. What was verified there is listed in docs/VALIDATION.md:
+All 12 tasks (`T01`–`T10`, `E01`–`E02`) have been prepared and runtime-calibrated (`status: valid`; see `docs/VALIDATION.md` and `tasks/*/calibration.json`):
 
-- all ten golden snapshots build, and each has a single commit with no upstream history;
-- every pre/hidden/reference patch applies, the hidden patches touch only protected test paths, and golden + patches reproduces the upstream commit byte for byte;
-- the file-based checks fail on the start snapshot and pass on the upstream reference (T01, T09), or fail on the unchanged snapshot (T07, T08);
-- the tooling passes 22 self-tests, including an end-to-end run of the whole pipeline on a demo repository.
-
-`bench.py calibrate all` is the first thing to run on your machine. It executes every task's suites on the snapshot and on the reference, and refuses to mark a task valid unless the snapshot fails, the reference passes, and the fail-to-pass and pass-to-pass sets are non-empty. docs/VALIDATION.md lists what to look at for each task if it does not come out valid.
+- all twelve golden snapshots build with a single commit and no upstream history;
+- every pre/hidden/reference patch applies, hidden patches touch only protected test paths, and golden + patches reproduces the upstream commit byte-for-byte;
+- `parse_tap` strips temporary verification workspace prefixes so `ava` failure IDs stay deterministic across runs;
+- tooling self-tests cover parsers, cost, meter, counterfactual parity, external sandbox / campaign drift guards, transcript audit, and report generation.
 
 ## Layout
 

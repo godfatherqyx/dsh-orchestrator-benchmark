@@ -567,6 +567,142 @@ class PromotionMetricsAndDriverTests(unittest.TestCase):
         self.assertIn("WARNING", md)
         self.assertIn("dsh-orchestrator 0.8.4 (df35ded)", md)
 
+    def test_parse_tap_strips_workspace_temp_path(self):
+        ws = Path("/private/var/folders/xx/yy/T/bench-verify-T10-abc/ws")
+        tap = f"TAP version 13\nnot ok 1 - {ws}/test/response-size.ts:4\nok 2 - response-size › ok\n"
+        parsed = parse_tap(tap, workspace=ws)
+        self.assertIn("test/response-size.ts:4", parsed)
+        self.assertNotIn("/private/var/folders", "\n".join(parsed.keys()))
+
+    def test_audit_transcripts_detects_sibling_peek_and_secret(self):
+        cell = self.tmp / "cell-audit"
+        tdir = cell / "transcript"
+        tdir.mkdir(parents=True)
+        fake_key = "sk-" + "1234567890abcdefghijklmnop"
+        (tdir / "dsh-events.ndjson").write_text(
+            '{"cmd":"cat /tmp/x/runs/results/T10-ky-max-response-size/C/run-1/verify/result.json"}\n'
+            f'{{"env":"OPENAI_API_KEY={fake_key}"}}\n',
+            encoding="utf-8",
+        )
+        audit = collect_mod.audit_transcripts(cell, task_id="T10-ky-max-response-size", arm="B")
+        self.assertTrue(audit["leakageSuspected"])
+        self.assertGreaterEqual(audit["secretLeakCount"], 1)
+
+    def test_detect_harness_error_classifications(self):
+        from benchlib.driver import _detect_harness_error
+        p_ok = self.tmp / "ok.ndjson"
+        p_ok.write_text('{"type":"final","status":"completed"}\n', encoding="utf-8")
+        self.assertIsNone(_detect_harness_error(0, p_ok))
+
+        p_429 = self.tmp / "429.ndjson"
+        p_429.write_text('{"type":"error","message":"HTTP 429 Too Many Requests"}\n', encoding="utf-8")
+        self.assertIn("429", _detect_harness_error(0, p_429))
+        self.assertIn("exited with code 1", _detect_harness_error(1, p_ok))
+
+    def test_provider_scoped_env_filtering(self):
+        from unittest.mock import patch
+        from benchlib.driver import build_dsh_env
+        fake_keys = {
+            "OPENAI_API_KEY": "sk-openai-test",
+            "ANTHROPIC_API_KEY": "sk-ant-test",
+            "DASHSCOPE_API_KEY": "sk-dash-test",
+        }
+        with patch("benchlib.driver.load_api_keys", return_value=fake_keys), patch.dict(os.environ, {}, clear=True):
+            env_openai = build_dsh_env(providers={"openai"})
+            self.assertEqual(env_openai.get("OPENAI_API_KEY"), "sk-openai-test")
+            self.assertNotIn("ANTHROPIC_API_KEY", env_openai)
+            self.assertNotIn("DASHSCOPE_API_KEY", env_openai)
+
+    def test_campaign_frozen_manifest_refuses_drift_and_moves_aborted(self):
+        from unittest.mock import patch
+        from benchlib.common import BenchError
+        from benchlib import driver
+
+        cfg = {
+            "runsPerCell": 1,
+            "models": {"flagship": {"provider": "openai", "model": "gpt-6.2-sol"}, "cheap": {"provider": "workbuddy", "model": "hy4flash-free"}},
+            "arms": {"C": {"dshSessionModel": "flagship", "pluginGlobalConfig": {}}},
+            "budget": {"totalUsd": 10.0},
+        }
+        res_dir = self.tmp / "campaigns" / "camp1" / "results"
+        # Incomplete run-1 (no record.json) + harness_error run-2
+        (res_dir / "T04-click-short-help" / "C" / "run-1").mkdir(parents=True)
+        r2 = res_dir / "T04-click-short-help" / "C" / "run-2"
+        r2.mkdir(parents=True)
+        (r2 / "record.json").write_text(json.dumps({"outcome": "harness_error", "cost": {"usd": 0.0}}))
+
+        called = []
+
+        def fake_run_cell(tid, arm, r, **_kw):
+            called.append((tid, arm, r))
+            return {"task": tid, "arm": arm, "run": r}
+
+        with (
+            patch.object(driver, "load_suite_config", return_value=cfg),
+            patch.object(driver, "load_task", return_value=({"id": "T04-click-short-help"}, self.tmp)),
+            patch.object(driver, "runs_root", return_value=self.tmp),
+            patch.object(driver, "_prepare_campaign_manifest", return_value=None),
+            patch.object(driver, "run_cell", side_effect=fake_run_cell),
+        ):
+            driver.run_campaign("T04", "C", None, campaign="camp1", resume=True, seed=1)
+
+        self.assertEqual(called, [("T04-click-short-help", "C", 3)])
+        self.assertTrue(any((res_dir / "_aborted").glob("T04-click-short-help__C__run-1__*")))
+
+        # Verify manifest drift guard refuses resume when suite.json SHA differs
+        croot = self.tmp / "campaigns" / "camp-drift"
+        croot.mkdir(parents=True)
+        (croot / "campaign.json").write_text(json.dumps({
+            "suiteConfigSha256": "old-sha",
+            "pricingSha256": "p-sha",
+            "pluginVersion": {"label": "dsh-orchestrator 0.8.5"},
+        }))
+        with (
+            patch.object(driver, "runs_root", return_value=self.tmp),
+            patch.object(driver, "sha256_file", return_value="new-sha"),
+            patch.object(driver, "load_pricing", return_value=({}, "p-sha")),
+            patch.object(driver, "detect_plugin_version", return_value={"label": "dsh-orchestrator 0.8.5"}),
+        ):
+            with self.assertRaises(BenchError):
+                driver._prepare_campaign_manifest("camp-drift", cfg, "headless")
+
+    def test_report_cost_per_pass_and_harness_error_exclusion(self):
+        from unittest.mock import patch
+        from benchlib import report as report_mod
+
+        res_dir = self.tmp / "results-he"
+        for arm, idx, outcome, passed, usd in (
+            ("A", 1, "completed", True, 0.50),
+            ("B", 1, "harness_error", None, 0.01),
+            ("B", 2, "completed", True, 0.05),
+            ("C", 1, "completed", True, 0.25),
+        ):
+            cdir = res_dir / "T04-click-short-help" / arm / f"run-{idx}"
+            cdir.mkdir(parents=True, exist_ok=True)
+            (cdir / "record.json").write_text(json.dumps({
+                "task": "T04-click-short-help", "track": "core", "arm": arm, "run": idx,
+                "outcome": outcome, "pass": passed, "wallSeconds": 5.0,
+                "pricingSha256": "same-sha", "pluginVersion": {"label": "dsh-orchestrator 0.8.5"},
+                "cost": {"usd": usd, "steps": 2, "frontierSteps": 2 if arm != "B" else 0, "maxBilledInput": 1000, "byRole": {}},
+                "sideEffects": {"brokenExistingTests": 0, "touchedProtectedCount": 0},
+                "verify": {"reasons": []},
+                "audit": {"leakageSuspected": arm == "C", "secretLeakCount": 0},
+            }))
+
+        cfg = {"arms": {"A": {}, "B": {}, "C": {}}, "runsPerCell": 1}
+        with (
+            patch.object(report_mod, "load_suite_config", return_value=cfg),
+            patch.object(report_mod, "all_task_ids", side_effect=lambda track=None: ["T04-click-short-help"] if track == "core" else []),
+            patch.object(report_mod, "load_task", return_value=({"track": "core", "category": "4.2", "title": "short help"}, self.tmp)),
+        ):
+            rep = report_mod.build_report(res_dir)
+        self.assertEqual(rep["summary"]["B"]["harnessErrors"], 1)
+        self.assertAlmostEqual(rep["summary"]["B"]["totalMeanUsd"], 0.05, places=6)
+        self.assertAlmostEqual(rep["summary"]["B"]["costPerPassUsd"], 0.05, places=4)
+        md = (res_dir / "_report" / "report.md").read_text(encoding="utf-8")
+        self.assertIn("$/pass", md)
+        self.assertIn("leakage", md)
+
 
 if __name__ == "__main__":
     unittest.main()

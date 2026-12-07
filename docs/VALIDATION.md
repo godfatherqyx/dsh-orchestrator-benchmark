@@ -13,7 +13,7 @@
 | T07 and T08 scripted checks fail on the unchanged snapshot; T07 check accepts a faithful edit and rejects dropped code values, numbers, altered examples and edits outside the section (synthetic tests) | ✅ verified |
 | T08 equivalence harness: passes a pure rename, rejects a behaviour change (stub modules) | ✅ verified |
 | Tooling self-tests (parsers, cost, meter, rework counting, evaluation, end-to-end pipeline on a demo repo, rubric flow) | ✅ 22/22 pass |
-| **Runtime calibration**: suites run, snapshot fails, reference passes, F2P/P2P frozen | ⏳ **to run on your machine** — the build environment did not allow executing the task repositories' code |
+| **Runtime calibration**: suites run, snapshot fails, reference passes, F2P/P2P frozen | ✅ **verified for all 12 tasks (`T01`–`T10`, `E01`–`E02`)** |
 
 Re-run the static part at any time:
 

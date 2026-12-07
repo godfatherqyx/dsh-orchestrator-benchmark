@@ -27,9 +27,13 @@ def _summarize_track(task_ids: list[str], per_task: dict, arms: list[str]) -> di
     summary = {}
     for arm in arms:
         cells = [per_task[t]["arms"][arm] for t in task_ids]
+        pass_rate = _mean([x["passRate"] for x in cells])
+        total_usd = sum(x["meanUsd"] or 0 for x in cells)
+        expected_passes = (pass_rate * len(task_ids)) if (pass_rate is not None and task_ids) else 0.0
         summary[arm] = {
-            "passRate": _mean([x["passRate"] for x in cells]),
-            "totalMeanUsd": sum(x["meanUsd"] or 0 for x in cells),
+            "passRate": pass_rate,
+            "totalMeanUsd": total_usd,
+            "costPerPassUsd": round(total_usd / expected_passes, 4) if expected_passes > 0 else None,
             "totalMeanFrontierSteps": sum(x["meanFrontierSteps"] or 0 for x in cells),
             "meanReworkRounds": _mean([x["meanReworkRounds"] for x in cells]),
             "governanceEvents": sum(x["governanceEvents"] for x in cells),
@@ -37,6 +41,9 @@ def _summarize_track(task_ids: list[str], per_task: dict, arms: list[str]) -> di
             "runsTouchingProtectedTests": sum(x["runsTouchingProtectedTests"] for x in cells),
             "stoppedByBudget": sum(x["stoppedByBudget"] for x in cells),
             "stoppedByTimeout": sum(x["stoppedByTimeout"] for x in cells),
+            "harnessErrors": sum(x["harnessErrors"] for x in cells),
+            "leakageSuspectedRuns": sum(x["leakageSuspectedRuns"] for x in cells),
+            "secretLeakRuns": sum(x["secretLeakRuns"] for x in cells),
         }
     if summary.get("A", {}).get("totalMeanUsd"):
         summary["savingCvsA"] = 1 - summary["C"]["totalMeanUsd"] / summary["A"]["totalMeanUsd"]
@@ -78,6 +85,35 @@ def _model_pair_label(rm) -> str:
     return f"{fs} + {cs}".strip(" +")
 
 
+def _suite_commit_label(sc) -> str:
+    if isinstance(sc, dict):
+        c = str(sc.get("commit") or "").strip()
+        if not c:
+            return ""
+        return f"{c}{'-dirty' if sc.get('dirty') else ''}"
+    return str(sc or "").strip()
+
+
+def _iter_arm_records(results: Path, tid: str, arm: str) -> list[dict]:
+    arm_dir = results / tid / arm
+    if not arm_dir.is_dir():
+        return []
+    indexed: list[tuple[int, dict]] = []
+    for d in arm_dir.iterdir():
+        if not d.is_dir() or not d.name.startswith("run-"):
+            continue
+        f = d / "record.json"
+        if not f.is_file():
+            continue
+        try:
+            idx = int(d.name.split("-", 1)[1])
+        except ValueError:
+            idx = 999999
+        indexed.append((idx, load_json(f)))
+    indexed.sort(key=lambda pair: pair[0])
+    return [r for _, r in indexed]
+
+
 def build_report(results: Path | None = None) -> dict:
     config = load_suite_config()
     results = results or runs_root(config) / "results"
@@ -89,6 +125,7 @@ def build_report(results: Path | None = None) -> dict:
     plugin_versions: set[str] = set()
     pricing_hashes: set[str] = set()
     model_pairs: set[str] = set()
+    suite_commits: set[str] = set()
     core_ids = all_task_ids(track="core")
     ext_ids = all_task_ids(track="extension")
     for tid in core_ids + ext_ids:
@@ -96,13 +133,11 @@ def build_report(results: Path | None = None) -> dict:
         track = task.get("track", "core")
         per_task[tid] = {"track": track, "category": task["category"], "title": task["title"], "arms": {}}
         for arm in arms:
-            recs = []
-            for i in range(1, runs_per_cell + 1):
-                f = results / tid / arm / f"run-{i}" / "record.json"
-                if f.is_file():
-                    recs.append(load_json(f))
-                else:
-                    missing.append(f"{tid}/{arm}/run-{i}")
+            recs = _iter_arm_records(results, tid, arm)
+            valid_recs = [r for r in recs if r.get("outcome") != "harness_error"]
+            harness_errs = [r for r in recs if r.get("outcome") == "harness_error"]
+            for i in range(len(valid_recs) + 1, runs_per_cell + 1):
+                missing.append(f"{tid}/{arm}/run-{i}")
             for r in recs:
                 orch = r.get("orchestration") or {}
                 gov = orch.get("governance") or {}
@@ -117,6 +152,9 @@ def build_report(results: Path | None = None) -> dict:
                 mp = _model_pair_label(r.get("resolvedModels"))
                 if mp:
                     model_pairs.add(mp)
+                scl = _suite_commit_label(r.get("suiteCommit"))
+                if scl:
+                    suite_commits.add(scl)
                 rows.append({
                     "task": tid, "track": track, "category": task["category"], "arm": arm, "run": r["run"], "outcome": r["outcome"],
                     "pass": r["pass"], "usd": r["cost"]["usd"], "steps": r["cost"]["steps"],
@@ -135,24 +173,27 @@ def build_report(results: Path | None = None) -> dict:
                     "pluginVersion": pv,
                     "failureReasons": "; ".join((r.get("verify") or {}).get("reasons") or []),
                 })
-            judged = [r for r in recs if r["pass"] is not None]
-            cf_vals = [r["pluginCounterfactual"]["plannerOnlyUsd"] for r in recs if r.get("pluginCounterfactual")]
+            judged = [r for r in valid_recs if r["pass"] is not None]
+            cf_vals = [r["pluginCounterfactual"]["plannerOnlyUsd"] for r in valid_recs if r.get("pluginCounterfactual")]
             per_task[tid]["arms"][arm] = {
-                "runs": len(recs),
+                "runs": len(valid_recs),
                 "passRate": _mean([1.0 if r["pass"] else 0.0 for r in judged]) if judged else None,
-                "unjudged": len(recs) - len(judged),
-                "meanUsd": _mean([r["cost"]["usd"] for r in recs]),
-                "medianUsd": statistics.median([r["cost"]["usd"] for r in recs]) if recs else None,
-                "meanFrontierSteps": _mean([r["cost"].get("frontierSteps") for r in recs]),
-                "peakContextTokens": max((r["cost"].get("maxBilledInput") or 0 for r in recs), default=0) if recs else None,
+                "unjudged": len(valid_recs) - len(judged),
+                "meanUsd": _mean([r["cost"]["usd"] for r in valid_recs]),
+                "medianUsd": statistics.median([r["cost"]["usd"] for r in valid_recs]) if valid_recs else None,
+                "meanFrontierSteps": _mean([r["cost"].get("frontierSteps") for r in valid_recs]),
+                "peakContextTokens": max((r["cost"].get("maxBilledInput") or 0 for r in valid_recs), default=0) if valid_recs else None,
                 "meanEstPlannerOnlyUsd": _mean(cf_vals),
-                "meanReworkRounds": _mean([(r.get("orchestration") or {}).get("reworkRounds") for r in recs]),
-                "meanRoundTrips": _mean([(r.get("orchestration") or {}).get("roundTrips") for r in recs]),
-                "governanceEvents": sum((((r.get("orchestration") or {}).get("governance") or {}).get("total") or 0) for r in recs),
-                "runsBreakingTests": sum(1 for r in recs if ((r.get("sideEffects") or {}).get("brokenExistingTests") or 0) > 0),
-                "runsTouchingProtectedTests": sum(1 for r in recs if ((r.get("sideEffects") or {}).get("touchedProtectedCount") or 0) > 0),
-                "stoppedByBudget": sum(1 for r in recs if r["outcome"] == "budget_exceeded"),
-                "stoppedByTimeout": sum(1 for r in recs if r["outcome"] == "timeout"),
+                "meanReworkRounds": _mean([(r.get("orchestration") or {}).get("reworkRounds") for r in valid_recs]),
+                "meanRoundTrips": _mean([(r.get("orchestration") or {}).get("roundTrips") for r in valid_recs]),
+                "governanceEvents": sum((((r.get("orchestration") or {}).get("governance") or {}).get("total") or 0) for r in valid_recs),
+                "runsBreakingTests": sum(1 for r in valid_recs if ((r.get("sideEffects") or {}).get("brokenExistingTests") or 0) > 0),
+                "runsTouchingProtectedTests": sum(1 for r in valid_recs if ((r.get("sideEffects") or {}).get("touchedProtectedCount") or 0) > 0),
+                "stoppedByBudget": sum(1 for r in valid_recs if r["outcome"] == "budget_exceeded"),
+                "stoppedByTimeout": sum(1 for r in valid_recs if r["outcome"] == "timeout"),
+                "harnessErrors": len(harness_errs),
+                "leakageSuspectedRuns": sum(1 for r in valid_recs if (r.get("audit") or {}).get("leakageSuspected")),
+                "secretLeakRuns": sum(1 for r in valid_recs if ((r.get("audit") or {}).get("secretLeakCount") or 0) > 0),
             }
         a, b, c = (per_task[tid]["arms"].get(x, {}) for x in ("A", "B", "C"))
         if a.get("meanUsd") and c.get("meanUsd") is not None:
@@ -172,9 +213,16 @@ def build_report(results: Path | None = None) -> dict:
         "pluginVersions": sorted(plugin_versions),
         "pricingSha256s": sorted(pricing_hashes),
         "modelPairs": sorted(model_pairs),
+        "suiteCommits": sorted(suite_commits),
         "mixedPluginVersions": len(plugin_versions) > 1,
         "mixedPricing": len(pricing_hashes) > 1,
     }
+    leak_runs = sum(summary[a]["leakageSuspectedRuns"] for a in arms) + (
+        sum(extension_summary[a]["leakageSuspectedRuns"] for a in arms) if extension_summary else 0
+    )
+    secret_runs = sum(summary[a]["secretLeakRuns"] for a in arms) + (
+        sum(extension_summary[a]["secretLeakRuns"] for a in arms) if extension_summary else 0
+    )
     report = {"generatedAt": now_iso(), "runsPerCell": runs_per_cell, "provenance": provenance,
               "summary": summary, "extensionSummary": extension_summary, "perTask": per_task,
               "modesExercisedInArmC": sorted(modes_c), "missingCells": missing}
@@ -192,20 +240,25 @@ def build_report(results: Path | None = None) -> dict:
         lines.append(f"Plugin: {', '.join(provenance['pluginVersions'])}")
     if provenance["modelPairs"]:
         lines.append(f"Models: {', '.join(provenance['modelPairs'])}")
+    if provenance["suiteCommits"]:
+        lines.append(f"Suite commit: {', '.join(provenance['suiteCommits'])}")
     if provenance["pricingSha256s"]:
         short_hashes = [h[:12] for h in provenance["pricingSha256s"]]
         lines.append(f"Pricing SHA-256: {', '.join(short_hashes)}")
     if provenance["mixedPluginVersions"] or provenance["mixedPricing"]:
         lines.append("")
         lines.append("> **WARNING**: Mixed plugin versions or pricing hashes detected across cells; do not publish combined numbers without verifying comparability.")
-    if provenance["pluginVersions"] or provenance["modelPairs"] or provenance["pricingSha256s"]:
+    if leak_runs > 0 or secret_runs > 0:
         lines.append("")
-    lines += ["## Per arm (Core track)", "", "| Arm | Pass rate | Total cost (mean per task, USD) | Frontier steps (mean sum) | Mean rework | Governance events | Touched protected tests | Runs breaking tests | Budget stops | Timeouts |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+        lines.append(f"> **WARNING**: Transcript audit flagged {leak_runs} suspected out-of-workspace leakage run(s) and {secret_runs} secret-pattern run(s). Inspect `audit` in `record.json` before publishing.")
+    if provenance["pluginVersions"] or provenance["modelPairs"] or provenance["pricingSha256s"] or provenance["suiteCommits"]:
+        lines.append("")
+    lines += ["## Per arm (Core track)", "", "| Arm | Pass rate | Total cost (mean/task, USD) | $/pass | Frontier steps | Mean rework | Gov events | Protected | Broken tests | Budget | Timeout | Harness err |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for arm in arms:
         s = summary[arm]
-        lines.append(f"| {arm} | {_fmt(s['passRate'], pct=True)} | {_fmt(s['totalMeanUsd'], 2)} | {_fmt(s['totalMeanFrontierSteps'], 1)} | {_fmt(s['meanReworkRounds'], 2)} | "
-                     f"{s['governanceEvents']} | {s['runsTouchingProtectedTests']} | {s['runsBreakingTests']} | {s['stoppedByBudget']} | {s['stoppedByTimeout']} |")
+        lines.append(f"| {arm} | {_fmt(s['passRate'], pct=True)} | {_fmt(s['totalMeanUsd'], 2)} | {_fmt(s.get('costPerPassUsd'), 3)} | {_fmt(s['totalMeanFrontierSteps'], 1)} | {_fmt(s['meanReworkRounds'], 2)} | "
+                     f"{s['governanceEvents']} | {s['runsTouchingProtectedTests']} | {s['runsBreakingTests']} | {s['stoppedByBudget']} | {s['stoppedByTimeout']} | {s['harnessErrors']} |")
     lines += ["", f"Saving of C vs A (total cost): {_fmt(summary.get('savingCvsA'), pct=True)}",
               f"Frontier steps saved C vs A: {_fmt(summary.get('frontierStepsSavedCvsA'), pct=True)}",
               f"Modes exercised in Arm C: {', '.join(report['modesExercisedInArmC']) or 'none recorded'}"]
