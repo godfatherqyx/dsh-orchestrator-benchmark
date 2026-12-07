@@ -12,7 +12,7 @@
     },
     "cheap": {
       "provider": "workbuddy",
-      "model": "hy4flash-free",
+      "model": "hy4flash",
       "reasoningEffort": "",
       "_note": "Must have an entry in config/pricing.json. For a free model, price it at 0 and set its quota fields if quota is what you want to report."
     }

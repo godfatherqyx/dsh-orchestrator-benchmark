@@ -110,7 +110,7 @@ def cmd_verify(args):
 
 def cmd_collect(args):
     from benchlib.collect import collect
-    collect(Path(args.cell))
+    collect(Path(args.cell), pricing_path=Path(args.pricing).expanduser() if args.pricing else None)
 
 
 def cmd_report(args):
@@ -182,6 +182,7 @@ def main(argv=None):
     s.set_defaults(func=cmd_verify)
     s = sub.add_parser("collect", help="(re)build record.json for a cell")
     s.add_argument("cell")
+    s.add_argument("--pricing", help="optional alternative pricing.json for re-costing")
     s.set_defaults(func=cmd_collect)
     s = sub.add_parser("report", help="aggregate all records")
     s.add_argument("--results")

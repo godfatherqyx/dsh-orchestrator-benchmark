@@ -429,6 +429,41 @@ class PromotionMetricsAndDriverTests(unittest.TestCase):
         self.assertEqual(called, [])
         self.assertEqual(out2, [])
 
+    def test_collect_custom_pricing_reprices_hy4flash_free(self):
+        cell = self.tmp / "cell-reprice"
+        (cell / "plugin-storage").mkdir(parents=True)
+        (cell / "verify").mkdir(parents=True)
+        (cell / "meta.json").write_text(json.dumps({
+            "task": "T04-click-short-help",
+            "arm": "B",
+            "run": 1,
+            "outcome": "completed",
+            "models": {"session": "cheap"},
+        }))
+        (cell / "verify" / "result.json").write_text(json.dumps({"pass": True, "automatedPass": True, "needsRubric": False}))
+        (cell / "usage.jsonl").write_text(json.dumps({
+            "sid": "s1", "turn": 1, "step": 1, "ts": 1000,
+            "provider": "workbuddy", "model": "hy4flash-free", "role": "single",
+            "uncachedInput": 100000, "cacheRead": 1000000, "cacheWrite": 0, "output": 10000,
+        }) + "\n")
+
+        # Default config/pricing.json prices workbuddy/hy4flash-free at $0.00.
+        rec_free = collect_mod.collect(cell)
+        self.assertEqual(rec_free["cost"]["usd"], 0.0)
+
+        # Custom pricing file overrides workbuddy/hy4flash-free with paid hy4flash rates without mutating config/pricing.json.
+        base_pricing = json.loads((ROOT / "config" / "pricing.json").read_text())
+        paid_pricing = json.loads(json.dumps(base_pricing))
+        paid_pricing["models"]["workbuddy/hy4flash-free"] = dict(paid_pricing["models"]["hy4flash"])
+        custom_path = self.tmp / "paid-pricing.json"
+        custom_path.write_text(json.dumps(paid_pricing))
+
+        rec_paid = collect_mod.collect(cell, pricing_path=custom_path)
+        expected_usd = round((100000 * 0.07 + 1000000 * 0.003 + 10000 * 0.28) / 1e6, 6)
+        self.assertAlmostEqual(rec_paid["cost"]["usd"], expected_usd, places=6)
+        self.assertEqual(rec_paid["cost"]["unpriced"], [])
+        self.assertNotEqual(rec_paid["pricingSha256"], rec_free["pricingSha256"])
+
 
 if __name__ == "__main__":
     unittest.main()
