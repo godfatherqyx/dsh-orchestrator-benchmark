@@ -54,8 +54,48 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def load_suite_config() -> dict:
-    return load_json(CONFIG_DIR / "suite.json")
+def load_suite_config(config_path: Path | str | None = None) -> dict:
+    base = load_json(CONFIG_DIR / "suite.json")
+    overlay = resolve_config_path(config_path)
+    if overlay is None:
+        return base
+    return _deep_merge(base, load_json(overlay))
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    merged = dict(base)
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = _deep_merge(merged[k], v)
+        else:
+            merged[k] = v
+    return merged
+
+
+def canonical_json_sha256(data: dict) -> str:
+    payload = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def resolve_config_path(config_path: Path | str | None = None) -> Path | None:
+    raw = str(config_path) if config_path is not None else os.environ.get("BENCH_SUITE_CONFIG", "")
+    raw = raw.strip()
+    if not raw:
+        return None
+    p = Path(raw).expanduser()
+    if not p.is_file() and not p.is_absolute():
+        cand = SUITE_ROOT / p
+        if cand.is_file():
+            p = cand
+    if not p.is_file():
+        raise BenchError(f"Config overlay not found: {raw}")
+    return p
+
+
+def suite_config_sha256(config: dict, config_path: Path | str | None = None) -> str:
+    if resolve_config_path(config_path) is None:
+        return sha256_file(CONFIG_DIR / "suite.json")
+    return canonical_json_sha256(config)
 
 
 def task_dir(task_id: str) -> Path:

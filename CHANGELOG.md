@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1
+
+- **Config Overlay Support (`--config`)**: Added `--config <overlay.json>` to `bench.py run`, `report`, and `rubric` (plus `BENCH_SUITE_CONFIG`) to deep-merge per-campaign model/budget/timeout settings onto `config/suite.json` without dirtying tracked suite files, freezing merged `frozen-suite.json` and verifying overlay SHA-256 on `--resume`.
+- **Three Frozen Campaign Overlays (`config/campaigns/`)**: Added `g1-qwen4max-qwen38flash.json`, `g2-gpt62sol-gpt6luna.json`, and `g3-gpt6astra-dsv41flash.json`, and synced `suite.json` `pluginVersion` to `dsh-orchestrator 0.8.6 (deeeb1e)`.
+
 ## 1.3.0
 
 - **External sandbox isolation (B1)**: `run_cell` now executes each cell inside a fresh temporary directory outside the benchmark checkout (`/tmp/dsh-bench-...` or `$BENCH_SANDBOX_ROOT`) with isolated `plugin-storage`, preventing cross-arm or `tasks/` reads.

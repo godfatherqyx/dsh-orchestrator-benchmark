@@ -1,7 +1,7 @@
 {
   "_comment": "One shared configuration for all arms. Fill the REPLACE_ME fields, then freeze this file (its hash goes into every run record). Arms differ ONLY in the fields under arms.*.",
   "suiteVersion": "1.0.0",
-  "pluginVersion": "dsh-orchestrator 0.8.5 (commit a330799)",
+  "pluginVersion": "dsh-orchestrator 0.8.6 (commit deeeb1e)",
   "runsPerCell": 3,
   "models": {
     "flagship": {

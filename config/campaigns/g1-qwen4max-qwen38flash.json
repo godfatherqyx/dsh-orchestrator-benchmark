@@ -1,0 +1,23 @@
+{
+  "_comment": "Group 1: Qwen4-Max + Qwen3.8-Flash (10x price gap, same-family)",
+  "models": {
+    "flagship": {
+      "provider": "qwen-token-plan-cn",
+      "model": "qwen4-max",
+      "reasoningEffort": ""
+    },
+    "cheap": {
+      "provider": "qwen-token-plan-cn",
+      "model": "qwen3.8-flash",
+      "reasoningEffort": ""
+    }
+  },
+  "budget": {
+    "perTaskUsd": 3.0,
+    "totalUsd": 60.0
+  },
+  "timeouts": {
+    "perTaskMinutes": 25,
+    "verifyMinutes": 20
+  }
+}

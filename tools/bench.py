@@ -125,13 +125,13 @@ def cmd_collect(args):
 
 def cmd_report(args):
     from benchlib.report import build_report
-    results = Path(args.results) if args.results else (results_root_for(load_suite_config(), args.campaign) if args.campaign else None)
+    results = Path(args.results) if args.results else (results_root_for(load_suite_config(args.config), args.campaign) if args.campaign else None)
     build_report(results)
 
 
 def cmd_rubric(args):
     from benchlib import rubric
-    results = results_root_for(load_suite_config(), args.campaign) if args.campaign else None
+    results = results_root_for(load_suite_config(args.config), args.campaign) if args.campaign else None
     if args.action == "packets":
         rubric.make_packets(args.task, results=results, seed=args.seed)
     else:
@@ -153,6 +153,7 @@ def cmd_run(args):
         seed=args.seed,
         resume=args.resume,
         keep_workspace=args.keep_workspace,
+        config_path=Path(args.config) if args.config else None,
     )
 
 
@@ -202,16 +203,19 @@ def main(argv=None):
     s = sub.add_parser("report", help="aggregate all records")
     s.add_argument("--results")
     s.add_argument("--campaign", help="campaign id under runs/campaigns/<id>/results")
+    s.add_argument("--config", help="optional JSON overlay merged onto config/suite.json")
     s.set_defaults(func=cmd_report)
     s = sub.add_parser("rubric", help="blinded rubric adjudication for 4.3 tasks")
     s.add_argument("action", choices=["packets", "score"])
     s.add_argument("task")
     s.add_argument("--seed", type=int)
     s.add_argument("--campaign", help="campaign id under runs/campaigns/<id>/results")
+    s.add_argument("--config", help="optional JSON overlay merged onto config/suite.json")
     s.set_defaults(func=cmd_rubric)
     s = sub.add_parser("run", help="run task(s) via headless DSH CLI with isolated external sandbox")
     s.add_argument("task", help="task id/prefix or 'all'")
     s.add_argument("--campaign", help="isolated campaign id (writes to runs/campaigns/<id>/results)")
+    s.add_argument("--config", help="optional JSON overlay merged onto config/suite.json")
     s.add_argument("--track", default="all", choices=["all", "core", "extension"])
     s.add_argument("--arm", default="all", choices=["A", "B", "C", "all"])
     s.add_argument("--run", type=int, default=None, help="run index (default: 1..runsPerCell)")

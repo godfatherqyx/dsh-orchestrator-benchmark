@@ -703,6 +703,51 @@ class PromotionMetricsAndDriverTests(unittest.TestCase):
         self.assertIn("$/pass", md)
         self.assertIn("leakage", md)
 
+    def test_config_overlay_merge_manifest_drift_and_committed_campaigns(self):
+        from unittest.mock import patch
+        from benchlib import common, driver
+        from benchlib.cost import load_pricing, resolve_rate
+
+        ov = self.tmp / "overlay.json"
+        ov.write_text(json.dumps({
+            "models": {"flagship": {"provider": "openai-codex", "model": "gpt-6-astra"}},
+            "budget": {"perTaskUsd": 20.0},
+        }))
+        merged = common.load_suite_config(ov)
+        self.assertEqual(merged["models"]["flagship"]["model"], "gpt-6-astra")
+        self.assertIn("cheap", merged["models"])
+        self.assertEqual(merged["budget"]["perTaskUsd"], 20.0)
+        self.assertIn("C", merged["arms"])
+
+        sha1 = common.suite_config_sha256(merged, ov)
+        ov.write_text(json.dumps({
+            "models": {"flagship": {"provider": "openai-codex", "model": "gpt-6-astra"}},
+            "budget": {"perTaskUsd": 25.0},
+        }))
+        merged2 = common.load_suite_config(ov)
+        self.assertNotEqual(sha1, common.suite_config_sha256(merged2, ov))
+
+        with (
+            patch.object(driver, "runs_root", return_value=self.tmp),
+            patch.object(driver, "load_pricing", return_value=({}, "p-sha")),
+            patch.object(driver, "detect_plugin_version", return_value={"label": "dsh-orchestrator 0.8.6"}),
+        ):
+            driver._prepare_campaign_manifest("camp-ov", merged, "headless", config_path=ov)
+            frozen = json.loads((self.tmp / "campaigns" / "camp-ov" / "frozen-suite.json").read_text())
+            self.assertEqual(frozen["budget"]["perTaskUsd"], 20.0)
+            with self.assertRaises(common.BenchError):
+                driver._prepare_campaign_manifest("camp-ov", merged2, "headless", config_path=ov)
+
+        pricing, _ = load_pricing()
+        camp_files = sorted((common.CONFIG_DIR / "campaigns").glob("*.json"))
+        self.assertEqual(len(camp_files), 3)
+        for cf in camp_files:
+            cfg = common.load_suite_config(cf)
+            for role in ("flagship", "cheap"):
+                m = cfg["models"][role]
+                self.assertIsNotNone(resolve_rate(pricing, m), f"Missing pricing for {m} in {cf.name}")
+            self.assertEqual(set(cfg["arms"].keys()), {"A", "B", "C"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,23 @@
+{
+  "_comment": "Group 2: GPT-6.2-Sol + GPT-6-Luna (20x price gap, openai-codex same-family)",
+  "models": {
+    "flagship": {
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "reasoningEffort": ""
+    },
+    "cheap": {
+      "provider": "openai-codex",
+      "model": "gpt-6-luna",
+      "reasoningEffort": ""
+    }
+  },
+  "budget": {
+    "perTaskUsd": 4.0,
+    "totalUsd": 60.0
+  },
+  "timeouts": {
+    "perTaskMinutes": 25,
+    "verifyMinutes": 20
+  }
+}

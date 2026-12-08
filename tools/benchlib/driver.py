@@ -38,9 +38,11 @@ from .common import (
     log,
     now_iso,
     remove_tree,
+    resolve_config_path,
     results_root_for,
     runs_root,
     sha256_file,
+    suite_config_sha256,
     suite_git_commit,
     write_json,
 )
@@ -428,9 +430,10 @@ def run_cell(
     permission_mode: str = "workspace-write",
     dry_run: bool = False,
     keep_workspace: bool = False,
+    config_path: Path | None = None,
 ) -> dict:
     """Execute one (task, arm, run) cell end-to-end via headless DSH CLI in an external sandbox."""
-    config = load_suite_config()
+    config = load_suite_config(config_path) if config_path is not None else load_suite_config()
     task, tdir = load_task(task_id)
     turns = get_task_turns(task, tdir)
     plugin_info = detect_plugin_version(profile)
@@ -491,7 +494,7 @@ def run_cell(
         "status": "running",
         "startedAt": now_iso(),
         "pricingSha256": pricing_sha,
-        "suiteConfigSha256": sha256_file(CONFIG_DIR / "suite.json"),
+        "suiteConfigSha256": suite_config_sha256(config, config_path),
         "suiteCommit": suite_git_commit(),
         "hostEnv": host_environment(),
         "pluginVersion": plugin_info,
@@ -646,10 +649,11 @@ def _total_recorded_usd(results_dir: Path) -> float:
     return round(total, 6)
 
 
-def _prepare_campaign_manifest(campaign: str, config: dict, profile: str) -> None:
+def _prepare_campaign_manifest(campaign: str, config: dict, profile: str, config_path: Path | None = None) -> None:
     croot = runs_root(config) / "campaigns" / campaign
     manifest_path = croot / "campaign.json"
-    cur_suite_sha = sha256_file(CONFIG_DIR / "suite.json")
+    overlay = resolve_config_path(config_path)
+    cur_suite_sha = suite_config_sha256(config, config_path)
     _, cur_pricing_sha = load_pricing()
     cur_plugin = detect_plugin_version(profile)
     cur_plugin_label = cur_plugin["label"] if isinstance(cur_plugin, dict) else ""
@@ -664,9 +668,12 @@ def _prepare_campaign_manifest(campaign: str, config: dict, profile: str) -> Non
             raise BenchError(f"Campaign '{campaign}' plugin drift: {prev_plugin} != {cur_plugin_label}. Refusing --resume.")
         return
     croot.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(CONFIG_DIR / "suite.json", croot / "frozen-suite.json")
+    if overlay is None:
+        shutil.copy2(CONFIG_DIR / "suite.json", croot / "frozen-suite.json")
+    else:
+        write_json(croot / "frozen-suite.json", config)
     shutil.copy2(CONFIG_DIR / "pricing.json", croot / "frozen-pricing.json")
-    write_json(manifest_path, {
+    manifest_data = {
         "campaignId": campaign,
         "createdAt": now_iso(),
         "suiteConfigSha256": cur_suite_sha,
@@ -674,7 +681,10 @@ def _prepare_campaign_manifest(campaign: str, config: dict, profile: str) -> Non
         "suiteCommit": suite_git_commit(),
         "pluginVersion": cur_plugin,
         "resolvedModels": _resolved_models_snapshot(config),
-    })
+    }
+    if overlay is not None:
+        manifest_data["configOverlay"] = str(overlay.relative_to(SUITE_ROOT)) if overlay.is_relative_to(SUITE_ROOT) else str(overlay)
+    write_json(manifest_path, manifest_data)
 
 
 def _scan_cell_runs(results_dir: Path, tid: str, arm: str) -> tuple[int, int]:
@@ -723,15 +733,16 @@ def run_campaign(
     seed: int = 42,
     resume: bool = False,
     keep_workspace: bool = False,
+    config_path: Path | None = None,
 ) -> list[dict]:
-    config = load_suite_config()
+    config = load_suite_config(config_path) if config_path is not None else load_suite_config()
     tasks = all_task_ids(track=None if track == "all" else track) if task_arg == "all" else [load_task(task_arg)[0]["id"]]
     arms = list(config["arms"]) if arm_arg == "all" else [arm_arg]
     runs = [run_idx] if run_idx is not None else list(range(1, int(config["runsPerCell"]) + 1))
 
     results_dir = (runs_root(config) / "campaigns" / campaign / "results") if campaign else (runs_root(config) / "results")
     if campaign and not dry_run:
-        _prepare_campaign_manifest(campaign, config, profile)
+        _prepare_campaign_manifest(campaign, config, profile, config_path=config_path)
     total_cap = float((config.get("budget") or {}).get("totalUsd") or 0)
 
     rng = random.Random(seed)
@@ -773,6 +784,7 @@ def run_campaign(
                     permission_mode=permission_mode,
                     dry_run=dry_run,
                     keep_workspace=keep_workspace,
+                    config_path=config_path,
                 ))
             if stop_campaign:
                 break
