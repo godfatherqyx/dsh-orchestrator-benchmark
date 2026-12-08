@@ -1,5 +1,5 @@
 {
-  "_comment": "Group 3: GPT-6-Astra (openai-codex) + DeepSeek-V4.1-Flash (qwen-token-plan-cn, 42x+ cross-family)",
+  "_comment": "Group 3: GPT-6-Astra (openai-codex) + DeepSeek-V4.1-Flash (workbuddy CN, 42x+ cross-family)",
   "models": {
     "flagship": {
       "provider": "openai-codex",
@@ -7,8 +7,8 @@
       "reasoningEffort": ""
     },
     "cheap": {
-      "provider": "qwen-token-plan-cn",
-      "model": "deepseek-v4.1-flash-1017",
+      "provider": "workbuddy",
+      "model": "deepseek-v4.1-flash",
       "reasoningEffort": ""
     }
   },
