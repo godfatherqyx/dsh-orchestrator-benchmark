@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.2
+
+- **Arm Subset Execution (`--arm A,C`)**: `bench.py run` now accepts comma-separated arm lists (e.g. `--arm A,C`), validating against configured arms while preserving randomized task/arm interleaving.
+- **Zero-Copy Reused Baseline Reporting (`--reuse-arm`)**: `bench.py report` now supports `--reuse-arm ARM=CAMPAIGN_ID` to import an unchanged baseline arm from another compatible campaign without copying cell directories, verifying model/plugin/pricing consistency, recording `reusedArms` in `summary.json` and `reusedFrom` in `runs.csv`, and emitting an explicit non-contemporaneous provenance disclosure in `report.md`.
+- **Group 3 Config (`g3-gpt62astra-gpt6luna.json`)**: Added frozen overlay for `openai-codex/gpt-6.2-astra` + `openai-codex/gpt-6-luna` (`perTaskUsd: 15.0`, `totalUsd: 150.0`, `perTaskMinutes: 25`).
+
 ## 1.3.1
 
 - **Config Overlay Support (`--config`)**: Added `--config <overlay.json>` to `bench.py run`, `report`, and `rubric` (plus `BENCH_SUITE_CONFIG`) to deep-merge per-campaign model/budget/timeout settings onto `config/suite.json` without dirtying tracked suite files, freezing merged `frozen-suite.json` and verifying overlay SHA-256 on `--resume`.

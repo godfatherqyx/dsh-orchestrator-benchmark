@@ -740,13 +740,98 @@ class PromotionMetricsAndDriverTests(unittest.TestCase):
 
         pricing, _ = load_pricing()
         camp_files = sorted((common.CONFIG_DIR / "campaigns").glob("*.json"))
-        self.assertEqual(len(camp_files), 3)
+        self.assertGreaterEqual(len(camp_files), 4)
         for cf in camp_files:
             cfg = common.load_suite_config(cf)
             for role in ("flagship", "cheap"):
                 m = cfg["models"][role]
                 self.assertIsNotNone(resolve_rate(pricing, m), f"Missing pricing for {m} in {cf.name}")
             self.assertEqual(set(cfg["arms"].keys()), {"A", "B", "C"})
+
+    def test_arm_subset_parsing_and_reuse_arm_report(self):
+        import csv
+        from unittest.mock import patch
+        from benchlib import common, driver, report as report_mod
+
+        self.assertEqual(driver._parse_arm_arg("A,C", ["A", "B", "C"]), ["A", "C"])
+        self.assertEqual(driver._parse_arm_arg("all", ["A", "B", "C"]), ["A", "B", "C"])
+        with self.assertRaises(common.BenchError):
+            driver._parse_arm_arg("A,Z", ["A", "B", "C"])
+
+        def _make_rec(task, arm, passed, usd, cheap_model="gpt-6-luna"):
+            return {
+                "task": task, "track": "core", "arm": arm, "run": 1,
+                "outcome": "completed", "pass": passed, "wallSeconds": 5.0,
+                "pricingSha256": "same-sha", "pluginVersion": {"label": "dsh-orchestrator 0.8.6 (deeeb1e)"},
+                "resolvedModels": {
+                    "flagship": {"provider": "openai-codex", "model": "gpt-6.2-astra"},
+                    "cheap": {"provider": "openai-codex", "model": cheap_model},
+                },
+                "cost": {"usd": usd, "steps": 2, "frontierSteps": 2 if arm != "B" else 0, "maxBilledInput": 1000, "byRole": {}},
+                "sideEffects": {"brokenExistingTests": 0, "touchedProtectedCount": 0},
+                "verify": {"reasons": []},
+                "audit": {"leakageSuspected": False, "secretLeakCount": 0},
+            }
+
+        tgt_camp = self.tmp / "campaigns" / "tgt-camp"
+        src_camp = self.tmp / "campaigns" / "src-camp"
+        tgt_res = tgt_camp / "results"
+        src_res = src_camp / "results"
+        for d in (tgt_camp, src_camp):
+            d.mkdir(parents=True, exist_ok=True)
+
+        (tgt_camp / "campaign.json").write_text(json.dumps({
+            "pluginVersion": {"label": "dsh-orchestrator 0.8.6 (deeeb1e)"},
+            "pricingSha256": "same-sha",
+            "resolvedModels": {"flagship": {"provider": "openai-codex", "model": "gpt-6.2-astra"}, "cheap": {"provider": "openai-codex", "model": "gpt-6-luna"}},
+        }))
+        (tgt_camp / "frozen-suite.json").write_text(json.dumps({"timeouts": {"perTaskMinutes": 25}, "budget": {"perTaskUsd": 15.0}}))
+        (src_camp / "campaign.json").write_text(json.dumps({
+            "pluginVersion": {"label": "dsh-orchestrator 0.8.6 (deeeb1e)"},
+            "pricingSha256": "same-sha",
+            "resolvedModels": {"flagship": {"provider": "openai-codex", "model": "gpt-6.2-sol"}, "cheap": {"provider": "openai-codex", "model": "gpt-6-luna"}},
+        }))
+        (src_camp / "frozen-suite.json").write_text(json.dumps({"timeouts": {"perTaskMinutes": 25}, "budget": {"perTaskUsd": 4.0}}))
+
+        for arm, passed, usd, root_res in (
+            ("A", True, 2.00, tgt_res),
+            ("B", False, 0.05, src_res),
+            ("C", True, 0.80, tgt_res),
+        ):
+            cdir = root_res / "T04-click-short-help" / arm / "run-1"
+            cdir.mkdir(parents=True, exist_ok=True)
+            (cdir / "record.json").write_text(json.dumps(_make_rec("T04-click-short-help", arm, passed, usd)))
+
+        cfg = {"arms": {"A": {}, "B": {}, "C": {}}, "runsPerCell": 1}
+        with (
+            patch.object(report_mod, "runs_root", return_value=self.tmp),
+            patch.object(report_mod, "load_suite_config", return_value=cfg),
+            patch.object(report_mod, "all_task_ids", side_effect=lambda track=None: ["T04-click-short-help"] if track == "core" else []),
+            patch.object(report_mod, "load_task", return_value=({"track": "core", "category": "4.2", "title": "short help"}, self.tmp)),
+        ):
+            rep = report_mod.build_report(tgt_res, reuse_arms={"B": "src-camp"})
+
+        self.assertEqual(rep["summary"]["A"]["passRate"], 1.0)
+        self.assertEqual(rep["summary"]["B"]["passRate"], 0.0)
+        self.assertEqual(rep["summary"]["C"]["passRate"], 1.0)
+        self.assertEqual(rep["provenance"]["reusedArms"]["B"]["sourceCampaign"], "src-camp")
+        md = (tgt_res / "_report" / "report.md").read_text(encoding="utf-8")
+        self.assertIn("Reused baseline arm (not a contemporaneous independent rerun)", md)
+        self.assertIn("budgetCapUsd differs", md)
+        with open(tgt_res / "_report" / "runs.csv", encoding="utf-8") as fh:
+            csv_rows = {row["arm"]: row["reusedFrom"] for row in csv.DictReader(fh)}
+        self.assertEqual(csv_rows, {"A": "", "B": "src-camp", "C": ""})
+
+        # Mismatched reused arm model must be rejected
+        (src_camp / "campaign.json").write_text(json.dumps({
+            "resolvedModels": {"flagship": {"provider": "openai-codex", "model": "gpt-6.2-sol"}, "cheap": {"provider": "workbuddy", "model": "deepseek-v4.1-flash"}},
+        }))
+        with (
+            patch.object(report_mod, "runs_root", return_value=self.tmp),
+            patch.object(report_mod, "load_suite_config", return_value=cfg),
+        ):
+            with self.assertRaises(common.BenchError):
+                report_mod.build_report(tgt_res, reuse_arms={"B": "src-camp"})
 
 
 if __name__ == "__main__":

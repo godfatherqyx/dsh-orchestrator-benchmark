@@ -719,6 +719,23 @@ def _scan_cell_runs(results_dir: Path, tid: str, arm: str) -> tuple[int, int]:
     return valid, max_idx + 1
 
 
+def _parse_arm_arg(arm_arg: str, available_arms: list[str]) -> list[str]:
+    if arm_arg == "all":
+        return list(available_arms)
+    selected: list[str] = []
+    for raw in arm_arg.split(","):
+        a = raw.strip()
+        if not a:
+            continue
+        if a not in available_arms:
+            raise BenchError(f"Unknown arm '{a}'. Valid: {', '.join(available_arms)}, all")
+        if a not in selected:
+            selected.append(a)
+    if not selected:
+        raise BenchError(f"No valid arms in '{arm_arg}'. Valid: {', '.join(available_arms)}, all")
+    return selected
+
+
 def run_campaign(
     task_arg: str,
     arm_arg: str,
@@ -737,7 +754,7 @@ def run_campaign(
 ) -> list[dict]:
     config = load_suite_config(config_path) if config_path is not None else load_suite_config()
     tasks = all_task_ids(track=None if track == "all" else track) if task_arg == "all" else [load_task(task_arg)[0]["id"]]
-    arms = list(config["arms"]) if arm_arg == "all" else [arm_arg]
+    arms = _parse_arm_arg(arm_arg, list(config["arms"]))
     runs = [run_idx] if run_idx is not None else list(range(1, int(config["runsPerCell"]) + 1))
 
     results_dir = (runs_root(config) / "campaigns" / campaign / "results") if campaign else (runs_root(config) / "results")

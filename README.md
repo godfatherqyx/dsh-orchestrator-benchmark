@@ -55,7 +55,9 @@ Kept separate from the 10-task core summary so the core table stays apples-to-ap
 | E01 | E1 multi-turn | ky (TypeScript) | `T02` split into 3 sequential user turns in one session (`--session-id`) | inline |
 | E02 | E2 high-context | click (Python) | Turn 1 seeds ~420KB repo `contextPack` (>=100K tokens); Turn 2 runs `T06` fix | isolated (`high_context`) |
 
-Automated runner: `python3 tools/bench.py run <task|all> --campaign <id> [--config config/campaigns/<group>.json] [--track core|extension|all] --arm <A|B|C|all> [--run N] [--resume] [--dry-run]`.
+Automated runner: `python3 tools/bench.py run <task|all> --campaign <id> [--config config/campaigns/<group>.json] [--track core|extension|all] --arm <all|A|B|C|A,C> [--run N] [--resume] [--dry-run]`.
+
+When reusing an unchanged baseline arm from another compatible campaign, pass `--reuse-arm ARM=CAMPAIGN_ID` to `bench.py report` (e.g. `--reuse-arm B=v0.8.6__g2_sol_luna`) so `report.md` and `summary.json` explicitly disclose the non-contemporaneous source and verify model/plugin/pricing parity.
 
 Every `run_cell` executes in a fresh external sandbox directory outside this checkout (`$BENCH_SANDBOX_ROOT` or system temp dir), exports only credentials matching the active arm's providers, classifies provider/CLI outages as `harness_error` (preserving completed cells and retrying under the next index), and audits transcripts for out-of-workspace reads or secret patterns.
 

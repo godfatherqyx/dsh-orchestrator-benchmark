@@ -125,8 +125,18 @@ def cmd_collect(args):
 
 def cmd_report(args):
     from benchlib.report import build_report
+    reuse_map: dict[str, str] = {}
+    for spec in args.reuse_arm or []:
+        if "=" not in spec:
+            raise BenchError(f"Invalid --reuse-arm '{spec}'; expected ARM=CAMPAIGN_ID (e.g. B=v0.8.6__g2_sol_luna)")
+        arm_name, src_camp = spec.split("=", 1)
+        arm_name = arm_name.strip().upper()
+        src_camp = src_camp.strip()
+        if arm_name not in ("A", "B", "C") or not src_camp:
+            raise BenchError(f"Invalid --reuse-arm '{spec}'; expected ARM=CAMPAIGN_ID with ARM in A, B, C")
+        reuse_map[arm_name] = src_camp
     results = Path(args.results) if args.results else (results_root_for(load_suite_config(args.config), args.campaign) if args.campaign else None)
-    build_report(results)
+    build_report(results, reuse_arms=reuse_map or None, config_path=args.config)
 
 
 def cmd_rubric(args):
@@ -204,6 +214,7 @@ def main(argv=None):
     s.add_argument("--results")
     s.add_argument("--campaign", help="campaign id under runs/campaigns/<id>/results")
     s.add_argument("--config", help="optional JSON overlay merged onto config/suite.json")
+    s.add_argument("--reuse-arm", action="append", default=[], help="reuse a baseline arm from another campaign, e.g. --reuse-arm B=v0.8.6__g2_sol_luna")
     s.set_defaults(func=cmd_report)
     s = sub.add_parser("rubric", help="blinded rubric adjudication for 4.3 tasks")
     s.add_argument("action", choices=["packets", "score"])
@@ -217,7 +228,7 @@ def main(argv=None):
     s.add_argument("--campaign", help="isolated campaign id (writes to runs/campaigns/<id>/results)")
     s.add_argument("--config", help="optional JSON overlay merged onto config/suite.json")
     s.add_argument("--track", default="all", choices=["all", "core", "extension"])
-    s.add_argument("--arm", default="all", choices=["A", "B", "C", "all"])
+    s.add_argument("--arm", default="all", help="arm(s): 'all', single arm ('A'/'B'/'C'), or comma-separated subset (e.g. 'A,C')")
     s.add_argument("--run", type=int, default=None, help="run index (default: 1..runsPerCell)")
     s.add_argument("--profile", default="headless")
     s.add_argument("--providers-patch", help="optional DSH provider/model patch YAML")

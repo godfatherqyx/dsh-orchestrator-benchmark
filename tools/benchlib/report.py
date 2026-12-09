@@ -9,7 +9,7 @@ import csv
 import statistics
 from pathlib import Path
 
-from .common import all_task_ids, load_json, load_suite_config, load_task, log, now_iso, runs_root, write_json
+from .common import BenchError, all_task_ids, load_json, load_suite_config, load_task, log, now_iso, runs_root, write_json
 
 
 def _mean(xs):
@@ -114,9 +114,81 @@ def _iter_arm_records(results: Path, tid: str, arm: str) -> list[dict]:
     return [r for _, r in indexed]
 
 
-def build_report(results: Path | None = None) -> dict:
-    config = load_suite_config()
+def _arm_model_label(models: dict | None, arm: str) -> str:
+    if not isinstance(models, dict):
+        return ""
+    if arm == "A":
+        f = models.get("flagship") or {}
+        return f"{f.get('provider', '')}/{f.get('model', '')}".strip("/")
+    if arm == "B":
+        c = models.get("cheap") or {}
+        return f"{c.get('provider', '')}/{c.get('model', '')}".strip("/")
+    return _model_pair_label(models)
+
+
+def _prepare_reused_arms(
+    results: Path,
+    config: dict,
+    reuse_arms: dict[str, str] | None,
+) -> tuple[dict[str, Path], dict[str, dict]]:
+    if not reuse_arms:
+        return {}, {}
+    target_root = results.parent
+    target_manifest = load_json(target_root / "campaign.json") if (target_root / "campaign.json").is_file() else {}
+    target_suite = load_json(target_root / "frozen-suite.json") if (target_root / "frozen-suite.json").is_file() else config
+    target_models = target_manifest.get("resolvedModels") or target_suite.get("models") or {}
+    target_timeout = (target_suite.get("timeouts") or {}).get("perTaskMinutes")
+    target_budget = (target_suite.get("budget") or {}).get("perTaskUsd")
+
+    reused_dirs: dict[str, Path] = {}
+    reused_meta: dict[str, dict] = {}
+    for arm, src_id in reuse_arms.items():
+        if arm not in ("A", "B", "C"):
+            raise BenchError(f"Invalid --reuse-arm arm '{arm}'; expected A, B, or C")
+        src_root = runs_root(config) / "campaigns" / src_id
+        src_res = src_root / "results"
+        if not src_res.is_dir():
+            raise BenchError(f"Reused campaign results directory not found: {src_res}")
+        src_manifest = load_json(src_root / "campaign.json") if (src_root / "campaign.json").is_file() else {}
+        src_suite = load_json(src_root / "frozen-suite.json") if (src_root / "frozen-suite.json").is_file() else {}
+        src_models = src_manifest.get("resolvedModels") or src_suite.get("models") or {}
+        src_model = _arm_model_label(src_models, arm)
+        tgt_model = _arm_model_label(target_models, arm)
+        if src_model and tgt_model and src_model != tgt_model:
+            raise BenchError(f"Cannot reuse Arm {arm} from '{src_id}': model mismatch ({src_model} != {tgt_model})")
+
+        src_timeout = (src_suite.get("timeouts") or {}).get("perTaskMinutes")
+        src_budget = (src_suite.get("budget") or {}).get("perTaskUsd")
+        notes: list[str] = []
+        if src_timeout is not None and target_timeout is not None and src_timeout != target_timeout:
+            notes.append(f"timeout differs (source {src_timeout}m vs target {target_timeout}m)")
+        if src_budget is not None and target_budget is not None and src_budget != target_budget:
+            notes.append(f"budgetCapUsd differs (source ${src_budget} vs target ${target_budget})")
+
+        reused_dirs[arm] = src_res
+        reused_meta[arm] = {
+            "sourceCampaign": src_id,
+            "model": src_model or tgt_model,
+            "pluginVersion": _plugin_label(src_manifest.get("pluginVersion")),
+            "pricingSha256": src_manifest.get("pricingSha256"),
+            "timeoutMinutes": src_timeout,
+            "targetTimeoutMinutes": target_timeout,
+            "budgetCapUsd": src_budget,
+            "targetBudgetCapUsd": target_budget,
+            "notes": notes,
+        }
+    return reused_dirs, reused_meta
+
+
+def build_report(
+    results: Path | None = None,
+    *,
+    reuse_arms: dict[str, str] | None = None,
+    config_path: Path | str | None = None,
+) -> dict:
+    config = load_suite_config(config_path) if config_path is not None else load_suite_config()
     results = results or runs_root(config) / "results"
+    reused_dirs, reused_meta = _prepare_reused_arms(results, config, reuse_arms)
     arms = list(config["arms"])
     runs_per_cell = config["runsPerCell"]
     rows = []
@@ -133,7 +205,9 @@ def build_report(results: Path | None = None) -> dict:
         track = task.get("track", "core")
         per_task[tid] = {"track": track, "category": task["category"], "title": task["title"], "arms": {}}
         for arm in arms:
-            recs = _iter_arm_records(results, tid, arm)
+            arm_results_root = reused_dirs.get(arm, results)
+            reused_from = reused_meta[arm]["sourceCampaign"] if arm in reused_meta else ""
+            recs = _iter_arm_records(arm_results_root, tid, arm)
             valid_recs = [r for r in recs if r.get("outcome") != "harness_error"]
             harness_errs = [r for r in recs if r.get("outcome") == "harness_error"]
             for i in range(len(valid_recs) + 1, runs_per_cell + 1):
@@ -150,7 +224,7 @@ def build_report(results: Path | None = None) -> dict:
                 if psha:
                     pricing_hashes.add(psha)
                 mp = _model_pair_label(r.get("resolvedModels"))
-                if mp:
+                if mp and not reused_from:
                     model_pairs.add(mp)
                 scl = _suite_commit_label(r.get("suiteCommit"))
                 if scl:
@@ -172,6 +246,7 @@ def build_report(results: Path | None = None) -> dict:
                     "wallSeconds": r.get("wallSeconds"),
                     "pluginVersion": pv,
                     "failureReasons": "; ".join((r.get("verify") or {}).get("reasons") or []),
+                    "reusedFrom": reused_from,
                 })
             judged = [r for r in valid_recs if r["pass"] is not None]
             cf_vals = [r["pluginCounterfactual"]["plannerOnlyUsd"] for r in valid_recs if r.get("pluginCounterfactual")]
@@ -216,6 +291,7 @@ def build_report(results: Path | None = None) -> dict:
         "suiteCommits": sorted(suite_commits),
         "mixedPluginVersions": len(plugin_versions) > 1,
         "mixedPricing": len(pricing_hashes) > 1,
+        "reusedArms": reused_meta,
     }
     leak_runs = sum(summary[a]["leakageSuspectedRuns"] for a in arms) + (
         sum(extension_summary[a]["leakageSuspectedRuns"] for a in arms) if extension_summary else 0
@@ -251,6 +327,16 @@ def build_report(results: Path | None = None) -> dict:
     if leak_runs > 0 or secret_runs > 0:
         lines.append("")
         lines.append(f"> **WARNING**: Transcript audit flagged {leak_runs} suspected out-of-workspace leakage run(s) and {secret_runs} secret-pattern run(s). Inspect `audit` in `record.json` before publishing.")
+    for arm, rm in sorted(reused_meta.items()):
+        lines.append("")
+        extra_warn = (" " + "; ".join(rm["notes"]) + ".") if rm.get("notes") else ""
+        t_src = f"{rm['timeoutMinutes']}m" if rm.get("timeoutMinutes") is not None else "unknown"
+        b_src = f"${rm['budgetCapUsd']}" if rm.get("budgetCapUsd") is not None else "unknown"
+        b_tgt = f"${rm['targetBudgetCapUsd']}" if rm.get("targetBudgetCapUsd") is not None else "unknown"
+        lines.append(
+            f"> **Reused baseline arm (not a contemporaneous independent rerun)**: Arm {arm} imported from campaign `{rm['sourceCampaign']}` "
+            f"(model `{rm['model'] or 'unknown'}`, plugin `{rm['pluginVersion'] or 'unknown'}`, timeout `{t_src}`, budget cap `{b_src}` vs target `{b_tgt}`).{extra_warn}"
+        )
     if provenance["pluginVersions"] or provenance["modelPairs"] or provenance["pricingSha256s"] or provenance["suiteCommits"]:
         lines.append("")
     lines += ["## Per arm (Core track)", "", "| Arm | Pass rate | Total cost (mean/task, USD) | $/pass | Frontier steps | Mean rework | Gov events | Protected | Broken tests | Budget | Timeout | Harness err |",
