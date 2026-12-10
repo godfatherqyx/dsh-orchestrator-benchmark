@@ -6,7 +6,7 @@
       "reasoningEffort": ""
     },
     "cheap": {
-      "provider": "workbuddy",
+      "provider": "workbuddy-global",
       "model": "deepseek-v4.1-flash",
       "reasoningEffort": ""
     }
