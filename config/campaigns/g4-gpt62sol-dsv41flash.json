@@ -1,0 +1,22 @@
+{
+  "models": {
+    "flagship": {
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "reasoningEffort": ""
+    },
+    "cheap": {
+      "provider": "workbuddy",
+      "model": "deepseek-v4.1-flash",
+      "reasoningEffort": ""
+    }
+  },
+  "budget": {
+    "perTaskUsd": 4.0,
+    "totalUsd": 80.0
+  },
+  "timeouts": {
+    "perTaskMinutes": 25,
+    "verifyMinutes": 20
+  }
+}
