@@ -7,7 +7,7 @@
     },
     "cheap": {
       "provider": "workbuddy-global",
-      "model": "deepseek-v4.1-flash",
+      "model": "deepseek-v4.1-flash-sg",
       "reasoningEffort": ""
     }
   },

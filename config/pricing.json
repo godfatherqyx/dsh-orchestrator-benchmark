@@ -405,6 +405,13 @@
    "output": 1.2,
    "source": "DeepSeek Official (Peak)"
   },
+  "deepseek-v4.1-flash-sg": {
+   "input": 0.3,
+   "cacheRead": 0.006,
+   "cacheWrite": 0.3,
+   "output": 1.2,
+   "source": "DeepSeek Official (Peak)"
+  },
   "deepseek-flash": {
    "input": 0.3,
    "cacheRead": 0.006,
