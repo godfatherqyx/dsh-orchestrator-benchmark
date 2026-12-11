@@ -1,0 +1,68 @@
+{
+  "id": "H06-supports-color-max-level",
+  "track": "heldout",
+  "title": "supports-color: add options.maxLevel (0|1|2|3) upper clamp",
+  "category": "4.4",
+  "categoryName": "Edge-case & API contract discipline",
+  "language": "javascript",
+  "repo": {
+    "name": "supports-color",
+    "url": "https://github.com/chalk/supports-color.git",
+    "snapshot": "4963567f020de0f4cb15ebdfd3c6f5b7d13d54bf",
+    "snapshotDate": "2026-09-19",
+    "license": "MIT"
+  },
+  "setup": {
+    "image": "node",
+    "install": [
+      "npm install --no-audit --no-fund"
+    ],
+    "gitIgnore": ["node_modules/"]
+  },
+  "protectedPaths": ["tests_bench"],
+  "hiddenFiles": {
+    "tests_bench/test_max_level.js": "hidden/test_max_level.js"
+  },
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {
+      "id": "ava",
+      "kind": "tap",
+      "scoring": "primary",
+      "applyHidden": false,
+      "cmd": "npx ava --tap test.js"
+    },
+    {
+      "id": "ava-hidden",
+      "kind": "tap",
+      "scoring": "primary",
+      "applyHidden": true,
+      "cmd": "npx ava --tap tests_bench/test_max_level.js"
+    },
+    {
+      "id": "xo-and-tsd",
+      "kind": "exit",
+      "scoring": "primary",
+      "applyHidden": false,
+      "cmd": "npx xo index.js index.d.ts && npx tsd"
+    }
+  ],
+  "publicGate": [
+    {
+      "id": "ava",
+      "kind": "tap",
+      "cmd": "npx ava --tap test.js"
+    },
+    {
+      "id": "xo-and-tsd",
+      "kind": "exit",
+      "cmd": "npx xo index.js index.d.ts && npx tsd"
+    }
+  ],
+  "checks": [],
+  "acceptance": "createSupportsColor(stream, {maxLevel}) clamps detected color level down to maxLevel (0|1|2|3) without enabling color when unsupported, returns false when clamped to 0, and keeps capability flags consistent.",
+  "expected": {
+    "difficulty": "medium (edge cases & types)",
+    "filesTouchedByReference": 2
+  }
+}

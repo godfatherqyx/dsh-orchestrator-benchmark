@@ -1,0 +1,69 @@
+diff --git a/bin/index.js b/bin/index.js
+index c5abd5d..a862ba7 100644
+--- a/bin/index.js
++++ b/bin/index.js
+@@ -53,11 +53,11 @@ function bundle(file, entry) {
+ 	write(output.import.default, input);
+ 
+ 	// transform ESM -> CJS exports
+-	write(output.default.default, input.replace('export function', 'function').replace(
++	let cjs = input.replace(/export function/g, 'function').replace(/export const /g, 'const ').replace(
+ 		'export default clsx;',
+-		'module.exports = clsx;\n'
+-		+ 'module.exports.clsx = clsx;'
+-	));
++		'module.exports = clsx;\n' + 'module.exports.clsx = clsx;' + (entry === './lite' ? '\nmodule.exports.joinClasses = joinClasses;' : '')
++	);
++	write(output.default.default, cjs);
+ 
+ 	if (entry === '.') {
+ 		// transform ESM -> UMD exports
+diff --git a/clsx.d.mts b/clsx.d.mts
+index 025bb7f..10b5f23 100644
+--- a/clsx.d.mts
++++ b/clsx.d.mts
+@@ -4,3 +4,5 @@ export type ClassArray = ClassValue[];
+ 
+ export function clsx(...inputs: ClassValue[]): string;
+ export default clsx;
++
++export declare function joinClasses(...inputs: ClassValue[]): string;
+diff --git a/clsx.d.ts b/clsx.d.ts
+index a4233f5..3636923 100644
+--- a/clsx.d.ts
++++ b/clsx.d.ts
+@@ -3,6 +3,7 @@ declare namespace clsx {
+ 	type ClassDictionary = Record<string, any>;
+ 	type ClassArray = ClassValue[];
+ 	function clsx(...inputs: ClassValue[]): string;
++	function joinClasses(...inputs: ClassValue[]): string;
+ }
+ 
+ declare function clsx(...inputs: clsx.ClassValue[]): string;
+diff --git a/readme.md b/readme.md
+index b1af2b3..53ac339 100644
+--- a/readme.md
++++ b/readme.md
+@@ -152,3 +152,11 @@ clsx('text-base', props.active && 'text-primary', props.className);
+ ## License
+ 
+ MIT © [Luke Edwards](https://lukeed.com)
++
++### `joinClasses` (`clsx/lite`)
++
++```js
++import { joinClasses } from 'clsx/lite';
++
++joinClasses('foo', true && 'bar', 'baz'); //=> 'foo bar baz'
++```
+diff --git a/src/lite.js b/src/lite.js
+index c1e9364..88e79b6 100644
+--- a/src/lite.js
++++ b/src/lite.js
+@@ -10,4 +10,6 @@ export function clsx() {
+ 	return str;
+ }
+ 
++export const joinClasses = clsx;
++
+ export default clsx;

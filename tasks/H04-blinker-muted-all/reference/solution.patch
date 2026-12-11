@@ -1,0 +1,49 @@
+diff --git a/src/blinker/base.py b/src/blinker/base.py
+index d051b94..0d74081 100644
+--- a/src/blinker/base.py
++++ b/src/blinker/base.py
+@@ -483,6 +483,11 @@ class NamedSignal(Signal):
+ class Namespace(dict[str, NamedSignal]):
+     """A dict mapping names to signals."""
+ 
++    def __init__(self, *args: t.Any, **kwargs: t.Any) -> None:
++        super().__init__(*args, **kwargs)
++        self._mute_depth: int = 0
++        self._pre_mute_states: dict[str, bool] = {}
++
+     def signal(self, name: str, doc: str | None = None) -> NamedSignal:
+         """Return the :class:`NamedSignal` for the given ``name``, creating it
+         if required. Repeated calls with the same name return the same signal.
+@@ -491,10 +496,31 @@ class Namespace(dict[str, NamedSignal]):
+         :param doc: The docstring of the signal.
+         """
+         if name not in self:
+-            self[name] = NamedSignal(name, doc)
++            sig = NamedSignal(name, doc)
++            if self._mute_depth > 0:
++                sig.is_muted = True
++            self[name] = sig
+ 
+         return self[name]
+ 
++    @contextmanager
++    def muted_all(self) -> c.Generator[None, None, None]:
++        """Temporarily mute all existing and newly created signals in this namespace."""
++        if self._mute_depth == 0:
++            self._pre_mute_states = {name: sig.is_muted for name, sig in self.items()}
++            for sig in self.values():
++                sig.is_muted = True
++        self._mute_depth += 1
++        try:
++            yield None
++        finally:
++            self._mute_depth -= 1
++            if self._mute_depth == 0:
++                prev = self._pre_mute_states
++                self._pre_mute_states = {}
++                for name, sig in self.items():
++                    sig.is_muted = prev.get(name, False)
++
+ 
+ class _PNamespaceSignal(t.Protocol):
+     def __call__(self, name: str, doc: str | None = None) -> NamedSignal: ...

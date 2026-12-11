@@ -1,0 +1,17 @@
+diff --git a/src/blinker/base.py b/src/blinker/base.py
+index d051b94..25a56fa 100644
+--- a/src/blinker/base.py
++++ b/src/blinker/base.py
+@@ -495,6 +495,12 @@ class Namespace(dict[str, NamedSignal]):
+ 
+         return self[name]
+ 
++    def has_signal(self, name: str) -> bool:
++        """Return ``True`` if a signal with ``name`` exists in this namespace
++        without creating it.
++        """
++        return name in self
++
+ 
+ class _PNamespaceSignal(t.Protocol):
+     def __call__(self, name: str, doc: str | None = None) -> NamedSignal: ...

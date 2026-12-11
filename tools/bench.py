@@ -27,7 +27,8 @@ from benchlib.common import (BenchError, all_task_ids, load_json, load_suite_con
 def cmd_list(_args):
     for tid in all_task_ids():
         task, _ = load_task(tid)
-        tag = "ext" if task.get("track") == "extension" else "core"
+        tr = task.get("track", "core")
+        tag = "ext" if tr == "extension" else ("held" if tr == "heldout" else "core")
         print(f"[{tag:4s}] {tid:40s} {task['category']:4s} {task['language']:10s} {task['title']}")
 
 
@@ -136,7 +137,7 @@ def cmd_report(args):
             raise BenchError(f"Invalid --reuse-arm '{spec}'; expected ARM=CAMPAIGN_ID with ARM in A, B, C")
         reuse_map[arm_name] = src_camp
     results = Path(args.results) if args.results else (results_root_for(load_suite_config(args.config), args.campaign) if args.campaign else None)
-    build_report(results, reuse_arms=reuse_map or None, config_path=args.config)
+    build_report(results, reuse_arms=reuse_map or None, config_path=args.config, track=args.track)
 
 
 def cmd_rubric(args):
@@ -173,13 +174,13 @@ def main(argv=None):
     sub.add_parser("list", help="list tasks").set_defaults(func=cmd_list)
     s = sub.add_parser("prepare", help="build the golden workspace of a task (or 'all')")
     s.add_argument("task")
-    s.add_argument("--track", default="all", choices=["all", "core", "extension"])
+    s.add_argument("--track", default="all", choices=["all", "core", "extension", "heldout"])
     s.add_argument("--no-install", action="store_true", help="skip dependency installation")
     s.add_argument("--force", action="store_true", help="rebuild an existing golden workspace")
     s.set_defaults(func=cmd_prepare)
     s = sub.add_parser("calibrate", help="validate a task and freeze its F2P/P2P lists (or 'all')")
     s.add_argument("task")
-    s.add_argument("--track", default="all", choices=["all", "core", "extension"])
+    s.add_argument("--track", default="all", choices=["all", "core", "extension", "heldout"])
     s.add_argument("--repeats", type=int, default=2)
     s.add_argument("--keep", action="store_true", help="keep the reference workspace for inspection")
     s.set_defaults(func=cmd_calibrate)
@@ -214,6 +215,7 @@ def main(argv=None):
     s.add_argument("--results")
     s.add_argument("--campaign", help="campaign id under runs/campaigns/<id>/results")
     s.add_argument("--config", help="optional JSON overlay merged onto config/suite.json")
+    s.add_argument("--track", default="dev", choices=["dev", "heldout"])
     s.add_argument("--reuse-arm", action="append", default=[], help="reuse a baseline arm from another campaign, e.g. --reuse-arm B=v0.8.6__g2_sol_luna")
     s.set_defaults(func=cmd_report)
     s = sub.add_parser("rubric", help="blinded rubric adjudication for 4.3 tasks")
@@ -227,7 +229,7 @@ def main(argv=None):
     s.add_argument("task", help="task id/prefix or 'all'")
     s.add_argument("--campaign", help="isolated campaign id (writes to runs/campaigns/<id>/results)")
     s.add_argument("--config", help="optional JSON overlay merged onto config/suite.json")
-    s.add_argument("--track", default="all", choices=["all", "core", "extension"])
+    s.add_argument("--track", default="dev", choices=["all", "dev", "core", "extension", "heldout"])
     s.add_argument("--arm", default="all", help="arm(s): 'all', single arm ('A'/'B'/'C'), or comma-separated subset (e.g. 'A,C')")
     s.add_argument("--run", type=int, default=None, help="run index (default: 1..runsPerCell)")
     s.add_argument("--profile", default="headless")

@@ -1,0 +1,37 @@
+diff --git a/index.d.ts b/index.d.ts
+index db44a78..ec70287 100644
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -7,6 +7,11 @@ export type Options = {
+ 	@default true
+ 	*/
+ 	readonly sniffFlags?: boolean;
++
++	/**
++	Maximum color support level to report.
++	*/
++	readonly maxLevel?: ColorSupportLevel;
+ };
+ 
+ /**
+diff --git a/index.js b/index.js
+index 90aa069..5a62616 100644
+--- a/index.js
++++ b/index.js
+@@ -196,11 +196,15 @@ function _supportsColor(haveStream, {streamIsTTY, sniffFlags = true} = {}) {
+ }
+ 
+ export function createSupportsColor(stream, options = {}) {
+-	const level = _supportsColor(stream, {
++	let level = _supportsColor(stream, {
+ 		streamIsTTY: stream && stream.isTTY,
+ 		...options,
+ 	});
+ 
++	if (options.maxLevel !== undefined) {
++		level = Math.min(level, options.maxLevel);
++	}
++
+ 	return translateLevel(level);
+ }
+ 

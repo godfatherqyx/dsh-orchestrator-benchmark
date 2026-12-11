@@ -1,0 +1,49 @@
+{
+  "id": "H04-blinker-muted-all",
+  "track": "heldout",
+  "title": "blinker: add Namespace.muted_all() context manager",
+  "category": "4.1",
+  "categoryName": "Cross-file feature / state management",
+  "language": "python",
+  "repo": {
+    "name": "blinker",
+    "url": "https://github.com/pallets-eco/blinker.git",
+    "snapshot": "c3364059663df1ddce32799d6b1922af89a345f6",
+    "snapshotDate": "2025-06-14",
+    "license": "MIT"
+  },
+  "setup": {
+    "image": "python",
+    "install": [
+      "python3 -m venv .venv",
+      ".venv/bin/pip install --quiet --upgrade pip flit_core pytest==9.0.2 pytest-asyncio",
+      ".venv/bin/pip install --quiet --no-deps --no-build-isolation -e ."
+    ],
+    "env": {"PYTHONPATH": "src"},
+    "gitIgnore": [".venv/", "__pycache__/", ".pytest_cache/"]
+  },
+  "protectedPaths": ["tests"],
+  "hiddenPatch": "hidden/tests.patch",
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {
+      "id": "pytest",
+      "kind": "junit",
+      "scoring": "primary",
+      "cmd": ".venv/bin/python -m pytest -p no:cacheprovider -q --junitxml=\"$RESULT_FILE\" tests"
+    }
+  ],
+  "publicGate": [
+    {
+      "id": "pytest",
+      "kind": "junit",
+      "cmd": ".venv/bin/python -m pytest -p no:cacheprovider -q --junitxml=\"$RESULT_FILE\" tests"
+    }
+  ],
+  "checks": [],
+  "acceptance": "Namespace.muted_all() mutes all existing and newly created signals in that namespace for the duration of the with-block, supporting nesting, exception cleanup, preserving pre-existing muted state, and leaving other namespaces untouched.",
+  "expected": {
+    "difficulty": "medium-hard (cross-file / state)",
+    "filesTouchedByReference": 1
+  }
+}

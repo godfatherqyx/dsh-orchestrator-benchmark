@@ -1,0 +1,55 @@
+diff --git a/index.d.ts b/index.d.ts
+index db44a78..1dda550 100644
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -7,6 +7,11 @@ export type Options = {
+ 	@default true
+ 	*/
+ 	readonly sniffFlags?: boolean;
++
++	/**
++	Custom environment variables object instead of `process.env`.
++	*/
++	readonly env?: Record<string, string | undefined>;
+ };
+ 
+ /**
+diff --git a/index.js b/index.js
+index 90aa069..2be2073 100644
+--- a/index.js
++++ b/index.js
+@@ -11,8 +11,6 @@ function hasFlag(flag, argv = globalThis.Deno ? globalThis.Deno.args : process.a
+ 	return position !== -1 && (terminatorPosition === -1 || position < terminatorPosition);
+ }
+ 
+-const {env} = process;
+-
+ let flagForceColor;
+ if (
+ 	hasFlag('no-color')
+@@ -30,7 +28,7 @@ if (
+ 	flagForceColor = 1;
+ }
+ 
+-function envForceColor() {
++function envForceColor(env) {
+ 	if (!('FORCE_COLOR' in env)) {
+ 		return;
+ 	}
+@@ -74,13 +72,9 @@ function translateLevel(level) {
+ }
+ 
+ // eslint-disable-next-line complexity -- Color support detection necessarily handles multiple environments.
+-function _supportsColor(haveStream, {streamIsTTY, sniffFlags = true} = {}) {
+-	const noFlagForceColor = envForceColor();
+-	if (noFlagForceColor !== undefined) {
+-		flagForceColor = noFlagForceColor;
+-	}
+-
+-	const forceColor = sniffFlags ? flagForceColor : noFlagForceColor;
++function _supportsColor(haveStream, {streamIsTTY, sniffFlags = true, env = process.env} = {}) {
++	const noFlagForceColor = envForceColor(env);
++	const forceColor = noFlagForceColor === undefined ? (sniffFlags ? flagForceColor : undefined) : noFlagForceColor;
+ 
+ 	if (forceColor === 0) {
+ 		return 0;

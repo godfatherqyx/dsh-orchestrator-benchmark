@@ -1,0 +1,30 @@
+{
+  "task": "H05-clsx-lite-join-classes",
+  "status": "valid",
+  "problems": [],
+  "calibratedAt": "2026-12-11T10:06:15+0800",
+  "repeats": 2,
+  "f2p": [
+    "compat-and-docs::TypeScript declarations expose joinClasses in both .d.ts and .d.mts",
+    "compat-and-docs::clsx/lite CJS preserves default/clsx and exports joinClasses",
+    "compat-and-docs::clsx/lite ESM preserves default/clsx and exports joinClasses",
+    "compat-and-docs::readme.md contains a runnable joinClasses example using clsx/lite"
+  ],
+  "p2p": [
+    "build"
+  ],
+  "flaky": [],
+  "brokenByReference": [],
+  "failingInBoth": [],
+  "excluded": [],
+  "baselineChecks": [],
+  "referenceChecks": [],
+  "hashes": {
+    "referencePatch": "c88daa3015f6f758216a6f1ae4e8950c4a9ebdbfba78cf5b85ab75209fbe23bc"
+  },
+  "toolVersions": {
+    "node": "v22.23.5",
+    "python": "Python 3.12.15",
+    "git": "git version 2.54.0 (Apple Git-157)"
+  }
+}

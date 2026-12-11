@@ -1,0 +1,56 @@
+{
+  "id": "H05-clsx-lite-join-classes",
+  "track": "heldout",
+  "title": "clsx: add named export joinClasses to clsx/lite with CJS/TS/README parity",
+  "category": "4.4",
+  "categoryName": "Compatibility, build pipeline & runnable docs",
+  "language": "javascript",
+  "repo": {
+    "name": "clsx",
+    "url": "https://github.com/lukeed/clsx.git",
+    "snapshot": "925494cf31bcd97d3337aacd34e659e80cae7fe2",
+    "snapshotDate": "2024-04-22",
+    "license": "MIT"
+  },
+  "setup": {
+    "image": "node",
+    "install": [
+      "npm install --no-audit --no-fund --ignore-scripts"
+    ],
+    "gitIgnore": ["node_modules/"]
+  },
+  "protectedPaths": ["tests_bench"],
+  "hiddenFiles": {
+    "tests_bench/test_join_classes.mjs": "hidden/test_join_classes.mjs"
+  },
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {
+      "id": "build",
+      "kind": "exit",
+      "scoring": "primary",
+      "applyHidden": false,
+      "cmd": "npm run build"
+    },
+    {
+      "id": "compat-and-docs",
+      "kind": "tap",
+      "scoring": "primary",
+      "applyHidden": true,
+      "cmd": "node --test --test-reporter=tap tests_bench/test_join_classes.mjs"
+    }
+  ],
+  "publicGate": [
+    {
+      "id": "build-and-esm-lite",
+      "kind": "exit",
+      "cmd": "npm run build && node -e \"import('./dist/lite.mjs').then(m => { if (typeof m.joinClasses !== 'function' || m.joinClasses('a', null, 'b') !== 'a b') process.exit(1); })\""
+    }
+  ],
+  "checks": [],
+  "acceptance": "clsx/lite exports joinClasses alongside clsx and default in both ESM and CJS built artifacts, TypeScript declarations (.d.ts and .d.mts) declare joinClasses, and readme.md includes a runnable joinClasses example.",
+  "expected": {
+    "difficulty": "hard (compat + build + docs)",
+    "filesTouchedByReference": 5
+  }
+}

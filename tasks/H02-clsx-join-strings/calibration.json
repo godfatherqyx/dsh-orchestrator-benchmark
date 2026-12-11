@@ -1,0 +1,28 @@
+{
+  "task": "H02-clsx-join-strings",
+  "status": "valid",
+  "problems": [],
+  "calibratedAt": "2026-12-11T10:05:25+0800",
+  "repeats": 2,
+  "f2p": [
+    "join-strings::clsx/join-strings CJS export works identically",
+    "join-strings::clsx/join-strings ESM joins only non-empty top-level strings without trimming or flattening"
+  ],
+  "p2p": [
+    "build"
+  ],
+  "flaky": [],
+  "brokenByReference": [],
+  "failingInBoth": [],
+  "excluded": [],
+  "baselineChecks": [],
+  "referenceChecks": [],
+  "hashes": {
+    "referencePatch": "b0260c2e8784eda919e5deb1b2f8d831b071922b5a0d8a1b1599b3be177fbf21"
+  },
+  "toolVersions": {
+    "node": "v22.23.5",
+    "python": "Python 3.12.15",
+    "git": "git version 2.54.0 (Apple Git-157)"
+  }
+}

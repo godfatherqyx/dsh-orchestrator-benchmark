@@ -1,0 +1,88 @@
+diff --git a/bin/index.js b/bin/index.js
+index c5abd5d..5907971 100644
+--- a/bin/index.js
++++ b/bin/index.js
+@@ -53,11 +53,17 @@ function bundle(file, entry) {
+ 	write(output.import.default, input);
+ 
+ 	// transform ESM -> CJS exports
+-	write(output.default.default, input.replace('export function', 'function').replace(
+-		'export default clsx;',
+-		'module.exports = clsx;\n'
+-		+ 'module.exports.clsx = clsx;'
+-	));
++	if (entry === './join-strings') {
++		write(output.default.default, input.replace('export function', 'function').replace(
++			'export default joinStrings;',
++			'module.exports = joinStrings;\n' + 'module.exports.joinStrings = joinStrings;'
++		));
++	} else {
++		write(output.default.default, input.replace('export function', 'function').replace(
++			'export default clsx;',
++			'module.exports = clsx;\n' + 'module.exports.clsx = clsx;'
++		));
++	}
+ 
+ 	if (entry === '.') {
+ 		// transform ESM -> UMD exports
+@@ -69,3 +75,5 @@ function bundle(file, entry) {
+ bundle('src/index.js', '.');
+ console.log('---');
+ bundle('src/lite.js', './lite');
++console.log('---');
++bundle('src/join-strings.js', './join-strings');
+diff --git a/join-strings.d.mts b/join-strings.d.mts
+new file mode 100644
+index 0000000..2e5b6f3
+--- /dev/null
++++ b/join-strings.d.mts
+@@ -0,0 +1,2 @@
++export function joinStrings(...inputs: unknown[]): string;
++export default joinStrings;
+diff --git a/join-strings.d.ts b/join-strings.d.ts
+new file mode 100644
+index 0000000..2e5b6f3
+--- /dev/null
++++ b/join-strings.d.ts
+@@ -0,0 +1,2 @@
++export function joinStrings(...inputs: unknown[]): string;
++export default joinStrings;
+diff --git a/package.json b/package.json
+index 69954cb..b9d4ad0 100644
+--- a/package.json
++++ b/package.json
+@@ -28,6 +28,16 @@
+         "types": "./clsx.d.ts",
+         "default": "./dist/lite.js"
+       }
++    },
++    "./join-strings": {
++      "import": {
++        "types": "./join-strings.d.mts",
++        "default": "./dist/join-strings.mjs"
++      },
++      "default": {
++        "types": "./join-strings.d.ts",
++        "default": "./dist/join-strings.js"
++      }
+     }
+   },
+   "author": {
+diff --git a/src/join-strings.js b/src/join-strings.js
+new file mode 100644
+index 0000000..02f8f2e
+--- /dev/null
++++ b/src/join-strings.js
+@@ -0,0 +1,12 @@
++export function joinStrings() {
++	var i = 0, tmp, str = '', len = arguments.length;
++	for (; i < len; i++) {
++		tmp = arguments[i];
++		if (tmp && typeof tmp === 'string') {
++			str += (str && ' ') + tmp;
++		}
++	}
++	return str;
++}
++
++export default joinStrings;

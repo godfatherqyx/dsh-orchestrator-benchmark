@@ -118,15 +118,20 @@ def load_task(task_id: str) -> tuple[dict, Path]:
 def all_task_ids(track: str | None = None) -> list[str]:
     ids = sorted(
         (p.name for p in TASKS_DIR.iterdir() if (p / "task.json").is_file()),
-        key=lambda name: (0 if name.startswith("T") else 1, name),
+        key=lambda name: (0 if name.startswith("T") else (1 if name.startswith("E") else 2), name),
     )
-    if track in ("core", "extension"):
+    if track in ("core", "extension", "heldout"):
         filtered = []
         for tid in ids:
             t = load_json(TASKS_DIR / tid / "task.json")
             if t.get("track", "core") == track:
                 filtered.append(tid)
         return filtered
+    if track == "dev":
+        return [
+            tid for tid in ids
+            if load_json(TASKS_DIR / tid / "task.json").get("track", "core") in ("core", "extension")
+        ]
     return ids
 
 

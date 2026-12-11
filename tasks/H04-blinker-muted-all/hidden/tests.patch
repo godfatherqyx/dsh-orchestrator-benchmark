@@ -1,0 +1,54 @@
+diff --git a/tests/test_bench_muted_all.py b/tests/test_bench_muted_all.py
+new file mode 100644
+index 0000000..04dbc4e
+--- /dev/null
++++ b/tests/test_bench_muted_all.py
+@@ -0,0 +1,48 @@
++import pytest
++from blinker import Namespace
++
++
++def test_muted_all_existing_new_and_isolated():
++    ns1 = Namespace()
++    ns2 = Namespace()
++    s1 = ns1.signal("s1")
++    s_other = ns2.signal("s1")
++    calls = []
++    s1.connect(lambda sender: calls.append(("s1", sender)), weak=False)
++    s_other.connect(lambda sender: calls.append(("other", sender)), weak=False)
++
++    with ns1.muted_all():
++        s1.send("a")
++        s2 = ns1.signal("s2")
++        s2.connect(lambda sender: calls.append(("s2", sender)), weak=False)
++        s2.send("b")
++        s_other.send("c")
++
++    assert calls == [("other", "c")]
++    s1.send("d")
++    s2.send("e")
++    assert calls == [("other", "c"), ("s1", "d"), ("s2", "e")]
++
++
++def test_muted_all_nesting_exception_and_pre_muted():
++    ns = Namespace()
++    pre = ns.signal("pre")
++    norm = ns.signal("norm")
++    pre.is_muted = True
++    calls = []
++    pre.connect(lambda s: calls.append("pre"), weak=False)
++    norm.connect(lambda s: calls.append("norm"), weak=False)
++
++    with pytest.raises(RuntimeError):
++        with ns.muted_all():
++            with ns.muted_all():
++                norm.send(None)
++            assert norm.is_muted is True
++            norm.send(None)
++            raise RuntimeError("boom")
++
++    assert pre.is_muted is True
++    assert norm.is_muted is False
++    pre.send(None)
++    norm.send(None)
++    assert calls == ["norm"]

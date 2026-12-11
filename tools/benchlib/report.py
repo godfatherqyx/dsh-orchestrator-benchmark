@@ -212,6 +212,7 @@ def build_report(
     *,
     reuse_arms: dict[str, str] | None = None,
     config_path: Path | str | None = None,
+    track: str = "dev",
 ) -> dict:
     config = load_suite_config(config_path) if config_path is not None else load_suite_config()
     results = results or runs_root(config) / "results"
@@ -225,8 +226,12 @@ def build_report(
     pricing_hashes: set[str] = set()
     model_pairs: set[str] = set()
     suite_commits: set[str] = set()
-    core_ids = all_task_ids(track="core")
-    ext_ids = all_task_ids(track="extension")
+    if track == "heldout":
+        core_ids = all_task_ids(track="heldout")
+        ext_ids = []
+    else:
+        core_ids = all_task_ids(track="core")
+        ext_ids = all_task_ids(track="extension")
     for tid in core_ids + ext_ids:
         task, _ = load_task(tid)
         track = task.get("track", "core")

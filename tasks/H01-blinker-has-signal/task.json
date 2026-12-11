@@ -1,0 +1,49 @@
+{
+  "id": "H01-blinker-has-signal",
+  "track": "heldout",
+  "title": "blinker: add Namespace.has_signal(name) without creating signals",
+  "category": "4.2",
+  "categoryName": "Easy-to-verify focused feature",
+  "language": "python",
+  "repo": {
+    "name": "blinker",
+    "url": "https://github.com/pallets-eco/blinker.git",
+    "snapshot": "c3364059663df1ddce32799d6b1922af89a345f6",
+    "snapshotDate": "2025-06-14",
+    "license": "MIT"
+  },
+  "setup": {
+    "image": "python",
+    "install": [
+      "python3 -m venv .venv",
+      ".venv/bin/pip install --quiet --upgrade pip flit_core pytest==9.0.2 pytest-asyncio",
+      ".venv/bin/pip install --quiet --no-deps --no-build-isolation -e ."
+    ],
+    "env": {"PYTHONPATH": "src"},
+    "gitIgnore": [".venv/", "__pycache__/", ".pytest_cache/"]
+  },
+  "protectedPaths": ["tests"],
+  "hiddenPatch": "hidden/tests.patch",
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {
+      "id": "pytest",
+      "kind": "junit",
+      "scoring": "primary",
+      "cmd": ".venv/bin/python -m pytest -p no:cacheprovider -q --junitxml=\"$RESULT_FILE\" tests"
+    }
+  ],
+  "publicGate": [
+    {
+      "id": "pytest",
+      "kind": "junit",
+      "cmd": ".venv/bin/python -m pytest -p no:cacheprovider -q --junitxml=\"$RESULT_FILE\" tests"
+    }
+  ],
+  "checks": [],
+  "acceptance": "Namespace.has_signal(name) returns True iff a signal with that name has already been registered in the namespace, without creating or mutating entries.",
+  "expected": {
+    "difficulty": "easy",
+    "filesTouchedByReference": 1
+  }
+}

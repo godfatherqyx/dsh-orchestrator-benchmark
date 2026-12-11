@@ -1,0 +1,54 @@
+{
+  "task": "H04-blinker-muted-all",
+  "status": "valid",
+  "problems": [],
+  "calibratedAt": "2026-12-11T10:07:19+0800",
+  "repeats": 2,
+  "f2p": [
+    "pytest::tests.test_bench_muted_all::test_muted_all_existing_new_and_isolated",
+    "pytest::tests.test_bench_muted_all::test_muted_all_nesting_exception_and_pre_muted"
+  ],
+  "p2p": [
+    "pytest::tests.test_context::test_temp_connection",
+    "pytest::tests.test_context::test_temp_connection_failure[BaseFailure]",
+    "pytest::tests.test_context::test_temp_connection_failure[Failure]",
+    "pytest::tests.test_context::test_temp_connection_for_sender",
+    "pytest::tests.test_signals::test_async_receiver",
+    "pytest::tests.test_signals::test_decorated_receiver",
+    "pytest::tests.test_signals::test_empty_bucket_growth",
+    "pytest::tests.test_signals::test_filtered_receiver",
+    "pytest::tests.test_signals::test_filtered_receiver_weakref",
+    "pytest::tests.test_signals::test_has_receivers",
+    "pytest::tests.test_signals::test_instance_doc",
+    "pytest::tests.test_signals::test_instancemethod_receiver",
+    "pytest::tests.test_signals::test_int_sender",
+    "pytest::tests.test_signals::test_mute_signal",
+    "pytest::tests.test_signals::test_named_blinker",
+    "pytest::tests.test_signals::test_namespace",
+    "pytest::tests.test_signals::test_no_double_send",
+    "pytest::tests.test_signals::test_signal_signals_any_sender",
+    "pytest::tests.test_signals::test_signal_signals_strong_sender",
+    "pytest::tests.test_signals::test_signal_signals_weak_sender",
+    "pytest::tests.test_signals::test_signal_weak_receiver_vanishes",
+    "pytest::tests.test_signals::test_strong_receiver",
+    "pytest::tests.test_signals::test_weak_receiver",
+    "pytest::tests.test_symbol::test_pickled_symbols",
+    "pytest::tests.test_symbol::test_symbols"
+  ],
+  "flaky": [],
+  "brokenByReference": [],
+  "failingInBoth": [],
+  "excluded": [],
+  "baselineChecks": [],
+  "referenceChecks": [],
+  "hashes": {
+    "hiddenPatch": "4f8efb67092624225ad0c642ec0a8d1c94061bae4e5f9b549b29cb70ef0ee089",
+    "referencePatch": "03b4856aff44a58e1dc4c1fc7ad6358c2cbc1cec0376d9fe8452754d1a07cd38"
+  },
+  "toolVersions": {
+    "node": "v22.23.5",
+    "python": "Python 3.12.15",
+    "git": "git version 2.54.0 (Apple Git-157)",
+    "venvPython": "Python 3.12.15"
+  }
+}

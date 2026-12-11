@@ -1,0 +1,25 @@
+diff --git a/tests/test_bench_has_signal.py b/tests/test_bench_has_signal.py
+new file mode 100644
+index 0000000..3e0245b
+--- /dev/null
++++ b/tests/test_bench_has_signal.py
+@@ -0,0 +1,19 @@
++from blinker import Namespace
++
++
++def test_has_signal_does_not_create_or_mutate():
++    ns = Namespace()
++    assert ns.has_signal("alpha") is False
++    assert list(ns.keys()) == []
++    sig = ns.signal("alpha")
++    assert ns.has_signal("alpha") is True
++    assert ns.signal("alpha") is sig
++    assert list(ns.keys()) == ["alpha"]
++
++
++def test_has_signal_namespace_isolation():
++    ns1 = Namespace()
++    ns2 = Namespace()
++    ns1.signal("shared")
++    assert ns1.has_signal("shared") is True
++    assert ns2.has_signal("shared") is False

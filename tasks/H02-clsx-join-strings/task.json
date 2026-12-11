@@ -1,0 +1,56 @@
+{
+  "id": "H02-clsx-join-strings",
+  "track": "heldout",
+  "title": "clsx: add clsx/join-strings subpath entry",
+  "category": "4.2",
+  "categoryName": "Easy-to-verify focused feature",
+  "language": "javascript",
+  "repo": {
+    "name": "clsx",
+    "url": "https://github.com/lukeed/clsx.git",
+    "snapshot": "925494cf31bcd97d3337aacd34e659e80cae7fe2",
+    "snapshotDate": "2024-04-22",
+    "license": "MIT"
+  },
+  "setup": {
+    "image": "node",
+    "install": [
+      "npm install --no-audit --no-fund --ignore-scripts"
+    ],
+    "gitIgnore": ["node_modules/"]
+  },
+  "protectedPaths": ["tests_bench"],
+  "hiddenFiles": {
+    "tests_bench/test_join_strings.mjs": "hidden/test_join_strings.mjs"
+  },
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {
+      "id": "build",
+      "kind": "exit",
+      "scoring": "primary",
+      "applyHidden": false,
+      "cmd": "npm run build"
+    },
+    {
+      "id": "join-strings",
+      "kind": "tap",
+      "scoring": "primary",
+      "applyHidden": true,
+      "cmd": "node --test --test-reporter=tap tests_bench/test_join_strings.mjs"
+    }
+  ],
+  "publicGate": [
+    {
+      "id": "build-and-smoke",
+      "kind": "exit",
+      "cmd": "npm run build && node -e \"import('./dist/clsx.mjs').then(m => { if (m.default('a', ['b']) !== 'a b') process.exit(1); })\""
+    }
+  ],
+  "checks": [],
+  "acceptance": "clsx/join-strings builds cleanly to dist/join-strings.mjs and dist/join-strings.js, joining only non-empty top-level string arguments with a single space without flattening arrays or trimming strings.",
+  "expected": {
+    "difficulty": "easy",
+    "filesTouchedByReference": 4
+  }
+}

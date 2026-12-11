@@ -1,0 +1,68 @@
+{
+  "id": "H03-supports-color-env-option",
+  "track": "heldout",
+  "title": "supports-color: add explicit options.env without process.env fallback or cache leakage",
+  "category": "4.1",
+  "categoryName": "Cross-file / cross-function state isolation",
+  "language": "javascript",
+  "repo": {
+    "name": "supports-color",
+    "url": "https://github.com/chalk/supports-color.git",
+    "snapshot": "4963567f020de0f4cb15ebdfd3c6f5b7d13d54bf",
+    "snapshotDate": "2026-09-19",
+    "license": "MIT"
+  },
+  "setup": {
+    "image": "node",
+    "install": [
+      "npm install --no-audit --no-fund"
+    ],
+    "gitIgnore": ["node_modules/"]
+  },
+  "protectedPaths": ["tests_bench"],
+  "hiddenFiles": {
+    "tests_bench/test_env_option.js": "hidden/test_env_option.js"
+  },
+  "referencePatch": "reference/solution.patch",
+  "suites": [
+    {
+      "id": "ava",
+      "kind": "tap",
+      "scoring": "primary",
+      "applyHidden": false,
+      "cmd": "npx ava --tap test.js"
+    },
+    {
+      "id": "ava-hidden",
+      "kind": "tap",
+      "scoring": "primary",
+      "applyHidden": true,
+      "cmd": "npx ava --tap tests_bench/test_env_option.js"
+    },
+    {
+      "id": "xo-and-tsd",
+      "kind": "exit",
+      "scoring": "primary",
+      "applyHidden": false,
+      "cmd": "npx xo index.js index.d.ts && npx tsd"
+    }
+  ],
+  "publicGate": [
+    {
+      "id": "ava",
+      "kind": "tap",
+      "cmd": "npx ava --tap test.js"
+    },
+    {
+      "id": "xo-and-tsd",
+      "kind": "exit",
+      "cmd": "npx xo index.js index.d.ts && npx tsd"
+    }
+  ],
+  "checks": [],
+  "acceptance": "createSupportsColor(stream, {env}) reads exclusively from options.env without falling back to process.env and without leaking module-level flagForceColor state across consecutive calls.",
+  "expected": {
+    "difficulty": "medium-hard (cross-function state)",
+    "filesTouchedByReference": 2
+  }
+}
