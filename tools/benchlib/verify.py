@@ -221,6 +221,111 @@ def evaluate(task: dict, raw: dict, calibration: dict) -> dict:
     }
 
 
+def _select_public_suites(task: dict) -> list[dict]:
+    """Return non-hidden suites safe to run in a runtime-visible public gate."""
+    if isinstance(task.get("publicGate"), list):
+        return [dict(s) for s in task["publicGate"]]
+    hidden_rels = set((task.get("hiddenFiles") or {}).keys())
+    selected = []
+    for suite in task.get("suites", []):
+        sid = str(suite.get("id") or "")
+        cmd = str(suite.get("cmd") or "")
+        if sid in ("acceptance", "upstream-tests"):
+            continue
+        if any(rel in cmd for rel in hidden_rels) or "bench_acceptance" in cmd:
+            continue
+        selected.append(dict(suite))
+    return selected
+
+
+def run_public_gate(
+    task_id: str,
+    workspace: Path,
+    outdir: Path,
+    golden: Path | None = None,
+    *,
+    config: dict | None = None,
+) -> dict:
+    """Run only runtime-visible public checks on a clean scratch copy of `workspace`."""
+    config = config or load_suite_config()
+    task, tdir = load_task(task_id)
+    golden = golden or golden_dir(task["id"], config)
+    if not golden.exists():
+        raise BenchError(f"No golden workspace for {task['id']} at {golden}")
+    workspace = workspace.resolve()
+    outdir.mkdir(parents=True, exist_ok=True)
+    esc = config.get("escalation") or {}
+    timeout_s = float(esc.get("publicGateTimeoutMinutes") or 10) * 60
+
+    t0 = time.monotonic()
+    changes = changed_files(golden, workspace)
+    change_counts = {k: len(v) for k, v in changes.items()}
+    write_json(outdir / "changes.json", changes)
+    if sum(change_counts.values()) == 0:
+        res = {
+            "task": task["id"],
+            "pass": False,
+            "reasons": ["no workspace changes"],
+            "suites": [],
+            "changes": change_counts,
+            "wallSeconds": round(time.monotonic() - t0, 1),
+            "checkedAt": now_iso(),
+        }
+        write_json(outdir / "public-gate.json", res)
+        return res
+
+    public_suites = _select_public_suites(task)
+    tmp_root = Path(tempfile.mkdtemp(prefix=f"bench-gate-{task['id']}-"))
+    scratch = tmp_root / "ws"
+    suites_meta = []
+    reasons = []
+    try:
+        copy_tree(workspace, scratch)
+        _restore_protected(golden, scratch, task.get("protectedPaths", []))
+        env = {k: v for k, v in task.get("setup", {}).get("env", {}).items()}
+        env["TASK_DIR"] = str(tdir)
+        for suite in public_suites:
+            sid = suite["id"]
+            result_file = outdir / f"gate-{sid}.result"
+            if result_file.exists():
+                result_file.unlink()
+            suite_env = {**env, **suite.get("env", {}), "RESULT_FILE": str(result_file), "WORKSPACE": str(scratch)}
+            st0 = time.monotonic()
+            proc = run(suite["cmd"], cwd=scratch, env=suite_env, shell=True, timeout=suite.get("timeoutSeconds", timeout_s))
+            (outdir / f"gate-{sid}.log").write_text(proc.stdout or "", encoding="utf-8")
+            parsed_fail = 0
+            if suite.get("kind"):
+                try:
+                    parsed = parse_suite(suite["kind"], sid, proc.stdout or "", proc.returncode, result_file, scratch)
+                    parsed_fail = sum(1 for v in parsed.values() if v == FAIL)
+                except Exception:
+                    parsed_fail = 0
+            ok = proc.returncode == 0 and parsed_fail == 0
+            suites_meta.append({
+                "id": sid,
+                "exitCode": proc.returncode,
+                "pass": ok,
+                "parsedFail": parsed_fail,
+                "seconds": round(time.monotonic() - st0, 1),
+            })
+            if not ok:
+                reasons.append(f"public suite '{sid}' failed (exit={proc.returncode}, fail={parsed_fail})")
+    finally:
+        remove_tree(tmp_root)
+
+    res = {
+        "task": task["id"],
+        "pass": not reasons,
+        "reasons": reasons,
+        "suites": suites_meta,
+        "changes": change_counts,
+        "wallSeconds": round(time.monotonic() - t0, 1),
+        "checkedAt": now_iso(),
+    }
+    write_json(outdir / "public-gate.json", res)
+    return res
+
+
 def verify(task_id: str, workspace: Path, outdir: Path, golden: Path | None = None) -> dict:
     task, tdir = load_task(task_id)
     cal_path = tdir / "calibration.json"

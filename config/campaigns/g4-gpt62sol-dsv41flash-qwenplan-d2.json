@@ -1,0 +1,56 @@
+{
+  "_comment": "Group 4 escalation protocol: GPT-6.2-Sol + DeepSeek-V4.1-Flash (qwen-token-plan-cn) with D1/D2, Stage 1 cap 14m / $1.0, total cap 25m / $4.0.",
+  "models": {
+    "flagship": {
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "reasoningEffort": ""
+    },
+    "cheap": {
+      "provider": "qwen-token-plan-cn",
+      "model": "deepseek-v4.1-flash",
+      "reasoningEffort": ""
+    }
+  },
+  "arms": {
+    "D1": {
+      "description": "Cheap first (public gate), escalate to flagship from clean snapshot on failure",
+      "strategy": "escalate_clean",
+      "dshSessionModel": "flagship",
+      "stage1Arm": "B",
+      "stage2Arm": "A",
+      "orchestrated": false,
+      "models": {
+        "stage1": "{models.cheap}",
+        "stage2": "{models.flagship}"
+      }
+    },
+    "D2": {
+      "description": "Cheap first (public gate), escalate to flagship continuing stage1 workspace on failure",
+      "strategy": "escalate_patch",
+      "dshSessionModel": "flagship",
+      "stage1Arm": "B",
+      "stage2Arm": "A",
+      "orchestrated": false,
+      "models": {
+        "stage1": "{models.cheap}",
+        "stage2": "{models.flagship}"
+      }
+    }
+  },
+  "escalation": {
+    "stage1Arm": "B",
+    "stage2Arm": "A",
+    "stage1Minutes": 14.0,
+    "stage1Usd": 1.0,
+    "publicGateTimeoutMinutes": 10.0
+  },
+  "budget": {
+    "perTaskUsd": 4.0,
+    "totalUsd": 120.0
+  },
+  "timeouts": {
+    "perTaskMinutes": 25,
+    "verifyMinutes": 20
+  }
+}

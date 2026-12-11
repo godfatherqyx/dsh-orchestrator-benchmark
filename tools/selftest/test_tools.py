@@ -746,7 +746,7 @@ class PromotionMetricsAndDriverTests(unittest.TestCase):
             for role in ("flagship", "cheap"):
                 m = cfg["models"][role]
                 self.assertIsNotNone(resolve_rate(pricing, m), f"Missing pricing for {m} in {cf.name}")
-            self.assertEqual(set(cfg["arms"].keys()), {"A", "B", "C"})
+            self.assertTrue({"A", "B", "C"}.issubset(cfg["arms"].keys()))
 
     def test_arm_subset_parsing_and_reuse_arm_report(self):
         import csv
@@ -832,6 +832,112 @@ class PromotionMetricsAndDriverTests(unittest.TestCase):
         ):
             with self.assertRaises(common.BenchError):
                 report_mod.build_report(tgt_res, reuse_arms={"B": "src-camp"})
+
+
+class EscalationAndPublicGateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bench-esc-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_select_public_suites_excludes_hidden_and_acceptance(self):
+        from benchlib import verify as verify_mod
+        task = {
+            "hiddenFiles": {"tests/bench_acceptance/test_x.py": "hidden/test_x.py"},
+            "suites": [
+                {"id": "original-tests", "applyHidden": False, "cmd": "pytest tests"},
+                {"id": "acceptance", "applyHidden": False, "cmd": "pytest tests/bench_acceptance"},
+                {"id": "upstream-tests", "applyHidden": True, "cmd": "pytest tests"},
+            ],
+        }
+        selected = verify_mod._select_public_suites(task)
+        self.assertEqual([s["id"] for s in selected], ["original-tests"])
+
+    def test_public_gate_fails_on_no_changes_and_restores_protected(self):
+        from unittest.mock import patch
+        from benchlib import verify as verify_mod
+        golden = self.tmp / "golden"
+        ws = self.tmp / "ws"
+        outdir = self.tmp / "gate"
+        (golden / "tests").mkdir(parents=True)
+        (golden / "src.py").write_text("x = 1\n", encoding="utf-8")
+        (golden / "tests" / "test_ok.py").write_text("assert True\n", encoding="utf-8")
+        shutil.copytree(golden, ws)
+        task = {
+            "id": "T-GATE",
+            "protectedPaths": ["tests"],
+            "suites": [{"id": "unit", "cmd": "python3 tests/test_ok.py"}],
+        }
+        with (
+            patch.object(verify_mod, "load_task", return_value=(task, self.tmp)),
+            patch.object(verify_mod, "load_suite_config", return_value={"escalation": {"publicGateTimeoutMinutes": 1}}),
+        ):
+            res_empty = verify_mod.run_public_gate("T-GATE", ws, outdir / "empty", golden=golden)
+            self.assertFalse(res_empty["pass"])
+            self.assertIn("no workspace changes", res_empty["reasons"])
+
+            (ws / "src.py").write_text("x = 2\n", encoding="utf-8")
+            (ws / "tests" / "test_ok.py").write_text("assert False\n", encoding="utf-8")
+            res_restored = verify_mod.run_public_gate("T-GATE", ws, outdir / "restored", golden=golden)
+            self.assertTrue(res_restored["pass"])
+
+    def test_collect_and_report_with_escalation_and_all_attempt_cost(self):
+        from unittest.mock import patch
+        from benchlib import collect as collect_mod, common, report as report_mod
+        res_dir = self.tmp / "results"
+        cell = res_dir / "T04-click-short-help" / "D2" / "run-1"
+        (cell / "verify").mkdir(parents=True)
+        (cell / "stage1-verify").mkdir(parents=True)
+        common.write_json(cell / "meta.json", {
+            "task": "T04-click-short-help",
+            "arm": "D2",
+            "run": 1,
+            "outcome": "completed",
+            "wallSeconds": 120.0,
+            "escalation": {
+                "strategy": "escalate_patch",
+                "escalated": True,
+                "stage1Outcome": "completed",
+                "stage1CostUsd": 0.05,
+                "stage1WallSeconds": 50.0,
+                "publicGatePass": False,
+                "publicGateReasons": ["public suite 'unit' failed"],
+                "publicGateWallSeconds": 5.0,
+                "stage2Outcome": "completed",
+                "stage2CostUsd": 0.20,
+                "stage2WallSeconds": 65.0,
+            },
+        })
+        (cell / "usage.jsonl").write_text(
+            json.dumps({"sid": "s1", "turn": 1, "step": 1, "provider": "openai-codex", "model": "gpt-6-luna", "role": "single", "uncachedInput": 1000, "cacheRead": 0, "cacheWrite": 0, "output": 100, "ts": 1}) + "\n"
+            + json.dumps({"sid": "s2", "turn": 1, "step": 1, "provider": "openai-codex", "model": "gpt-6.2-sol", "role": "single", "uncachedInput": 1000, "cacheRead": 0, "cacheWrite": 0, "output": 100, "ts": 2}) + "\n",
+            encoding="utf-8",
+        )
+        common.write_json(cell / "verify" / "result.json", {"automatedPass": True, "pass": True, "reasons": [], "changes": {"added": 0, "removed": 0, "modified": 1}})
+        common.write_json(cell / "stage1-verify" / "result.json", {"automatedPass": False, "pass": False, "reasons": ["1 f2p failed"]})
+
+        cfg = {
+            "models": {
+                "flagship": {"provider": "openai-codex", "model": "gpt-6.2-sol"},
+                "cheap": {"provider": "openai-codex", "model": "gpt-6-luna"},
+            },
+            "arms": {"A": {"dshSessionModel": "flagship"}, "B": {"dshSessionModel": "cheap"}, "C": {"orchestrated": True}, "D2": {"strategy": "escalate_patch"}},
+            "runsPerCell": 1,
+        }
+        rec = collect_mod.collect(cell, config=cfg)
+        self.assertTrue(rec["escalation"]["rescued"])
+        self.assertEqual(rec["cost"]["frontierSteps"], 1)
+
+        with (
+            patch.object(report_mod, "load_suite_config", return_value=cfg),
+            patch.object(report_mod, "all_task_ids", side_effect=lambda track=None: ["T04-click-short-help"] if track == "core" else []),
+            patch.object(report_mod, "load_task", return_value=({"id": "T04-click-short-help", "track": "core", "category": "4.2", "title": "t"}, self.tmp)),
+        ):
+            rep = report_mod.build_report(res_dir)
+        self.assertEqual(rep["summary"]["D2"]["rescuedRuns"], 1)
+        self.assertEqual(rep["summary"]["D2"]["escalationRate"], 1.0)
+        self.assertEqual(rep["summary"]["D2"]["p50WallSeconds"], 120.0)
 
 
 if __name__ == "__main__":

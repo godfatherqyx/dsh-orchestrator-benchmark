@@ -149,7 +149,7 @@ def _compute_frontier_and_counterfactual(steps: list[dict], pricing: dict, confi
     f_model = (flagship.get("model") or "").strip()
     if arm == "A":
         frontier_steps = len(steps)
-    elif arm == "B":
+    elif arm != "C":
         frontier_steps = sum(
             1 for s in steps
             if f_model and (s.get("model") or "").strip() == f_model
@@ -350,8 +350,10 @@ def redact_secrets(text: str) -> tuple[str, int]:
 
 
 def audit_transcripts(cell: Path, task_id: str = "", arm: str = "") -> dict:
-    tdir = cell / "transcript"
-    files = sorted(tdir.glob("*.ndjson")) if tdir.is_dir() else []
+    files: list[Path] = []
+    for sub in (cell / "transcript", cell / "stage1" / "transcript", cell / "stage2" / "transcript"):
+        if sub.is_dir():
+            files.extend(sorted(sub.glob("*.ndjson")))
     hits: list[str] = []
     secret_count = 0
     for f in files:
@@ -375,10 +377,33 @@ def audit_transcripts(cell: Path, task_id: str = "", arm: str = "") -> dict:
     }
 
 
-def collect(cell: Path, pricing_path: Path | None = None) -> dict:
+def _build_escalation_record(cell: Path, meta: dict, final_passed: bool | None) -> dict | None:
+    esc = meta.get("escalation")
+    if not isinstance(esc, dict):
+        return None
+    escalated = bool(esc.get("escalated"))
+    s1_pass: bool | None = None
+    if escalated:
+        s1_vf = cell / "stage1-verify" / "result.json"
+        if s1_vf.is_file():
+            s1_v = load_json(s1_vf)
+            if not s1_v.get("needsRubric"):
+                s1_pass = bool(s1_v.get("pass"))
+    else:
+        s1_pass = final_passed
+    return {
+        **esc,
+        "stage1Pass": s1_pass,
+        "rescued": bool(escalated and final_passed is True and s1_pass is False),
+        "regressedByEscalation": bool(escalated and final_passed is False and s1_pass is True),
+        "publicGateFalsePass": bool((not escalated) and esc.get("publicGatePass") and final_passed is False),
+    }
+
+
+def collect(cell: Path, pricing_path: Path | None = None, *, config: dict | None = None) -> dict:
     cell = cell.resolve()
     meta = load_json(cell / "meta.json")
-    config = load_suite_config()
+    config = config or load_suite_config()
     pricing, pricing_sha = load_pricing(pricing_path)
     root_ids = meta.get("rootSessionIds") or None
     steps, sessions = _load_steps(cell, root_ids)
@@ -408,8 +433,9 @@ def collect(cell: Path, pricing_path: Path | None = None) -> dict:
     frontier_steps, plugin_cf = _compute_frontier_and_counterfactual(steps, pricing, config, arm, cost["usd"], meta=meta)
     cost["frontierSteps"] = frontier_steps
     cost["maxBilledInput"] = max_billed_input
-    orch = _orchestration_stats(cell, root_ids, steps, sessions) if config["arms"][arm].get("orchestrated") else None
+    orch = _orchestration_stats(cell, root_ids, steps, sessions) if ((config.get("arms") or {}).get(arm) or {}).get("orchestrated") else None
     audit = audit_transcripts(cell, meta.get("task", ""), arm)
+    esc_rec = _build_escalation_record(cell, meta, passed)
     record = {
         "task": meta["task"], "track": track, "arm": arm, "run": meta["run"], "collectedAt": now_iso(),
         "outcome": outcome, "pass": passed,
@@ -417,6 +443,7 @@ def collect(cell: Path, pricing_path: Path | None = None) -> dict:
         "cost": cost, "pricingSha256": pricing_sha,
         "pluginCounterfactual": plugin_cf,
         "orchestration": orch,
+        "escalation": esc_rec,
         "sideEffects": (verify or {}).get("sideEffects"),
         "verify": None if verify is None else {k: verify.get(k) for k in ("automatedPass", "pass", "reasons", "changes")},
         "rubric": rubric,

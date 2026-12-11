@@ -23,17 +23,38 @@ def _fmt(x, nd=3, pct=False):
     return f"{x * 100:.0f}%" if pct else f"{x:.{nd}f}"
 
 
+def _quantile(xs: list[float], q: float) -> float | None:
+    vals = sorted(x for x in xs if x is not None)
+    if not vals:
+        return None
+    if len(vals) == 1:
+        return float(vals[0])
+    idx = (len(vals) - 1) * q
+    lo = int(idx)
+    hi = min(lo + 1, len(vals) - 1)
+    frac = idx - lo
+    return float(vals[lo] * (1 - frac) + vals[hi] * frac)
+
+
 def _summarize_track(task_ids: list[str], per_task: dict, arms: list[str]) -> dict:
     summary = {}
     for arm in arms:
         cells = [per_task[t]["arms"][arm] for t in task_ids]
         pass_rate = _mean([x["passRate"] for x in cells])
         total_usd = sum(x["meanUsd"] or 0 for x in cells)
+        all_attempt_usd = sum(x.get("allAttemptMeanUsd") or 0 for x in cells)
         expected_passes = (pass_rate * len(task_ids)) if (pass_rate is not None and task_ids) else 0.0
+        wall_all = [w for x in cells for w in (x.get("wallSecondsList") or [])]
+        esc_runs = sum(x.get("escalatedRuns", 0) for x in cells)
+        esc_total = sum(x.get("escalationTotalRuns", 0) for x in cells)
         summary[arm] = {
             "passRate": pass_rate,
             "totalMeanUsd": total_usd,
+            "allAttemptTotalMeanUsd": all_attempt_usd,
             "costPerPassUsd": round(total_usd / expected_passes, 4) if expected_passes > 0 else None,
+            "allAttemptCostPerPassUsd": round(all_attempt_usd / expected_passes, 4) if expected_passes > 0 else None,
+            "p50WallSeconds": round(_quantile(wall_all, 0.50), 1) if wall_all else None,
+            "p90WallSeconds": round(_quantile(wall_all, 0.90), 1) if wall_all else None,
             "totalMeanFrontierSteps": sum(x["meanFrontierSteps"] or 0 for x in cells),
             "meanReworkRounds": _mean([x["meanReworkRounds"] for x in cells]),
             "governanceEvents": sum(x["governanceEvents"] for x in cells),
@@ -44,6 +65,12 @@ def _summarize_track(task_ids: list[str], per_task: dict, arms: list[str]) -> di
             "harnessErrors": sum(x["harnessErrors"] for x in cells),
             "leakageSuspectedRuns": sum(x["leakageSuspectedRuns"] for x in cells),
             "secretLeakRuns": sum(x["secretLeakRuns"] for x in cells),
+            "escalationRate": (esc_runs / esc_total) if esc_total > 0 else None,
+            "escalatedRuns": esc_runs,
+            "escalationTotalRuns": esc_total,
+            "rescuedRuns": sum(x.get("rescuedRuns", 0) for x in cells),
+            "publicGateFalsePassRuns": sum(x.get("publicGateFalsePassRuns", 0) for x in cells),
+            "regressedByEscalationRuns": sum(x.get("regressedByEscalationRuns", 0) for x in cells),
         }
     if summary.get("A", {}).get("totalMeanUsd"):
         summary["savingCvsA"] = 1 - summary["C"]["totalMeanUsd"] / summary["A"]["totalMeanUsd"]
@@ -250,12 +277,21 @@ def build_report(
                 })
             judged = [r for r in valid_recs if r["pass"] is not None]
             cf_vals = [r["pluginCounterfactual"]["plannerOnlyUsd"] for r in valid_recs if r.get("pluginCounterfactual")]
+            esc_recs = [r["escalation"] for r in valid_recs if isinstance(r.get("escalation"), dict)]
+            valid_mean_usd = _mean([r["cost"]["usd"] for r in valid_recs])
+            all_err_usd = sum((r.get("cost") or {}).get("usd") or 0 for r in harness_errs)
+            all_attempt_mean_usd = (
+                (sum((r.get("cost") or {}).get("usd") or 0 for r in valid_recs) + all_err_usd) / len(valid_recs)
+                if valid_recs else None
+            )
             per_task[tid]["arms"][arm] = {
                 "runs": len(valid_recs),
                 "passRate": _mean([1.0 if r["pass"] else 0.0 for r in judged]) if judged else None,
                 "unjudged": len(valid_recs) - len(judged),
-                "meanUsd": _mean([r["cost"]["usd"] for r in valid_recs]),
+                "meanUsd": valid_mean_usd,
+                "allAttemptMeanUsd": all_attempt_mean_usd,
                 "medianUsd": statistics.median([r["cost"]["usd"] for r in valid_recs]) if valid_recs else None,
+                "wallSecondsList": [float(r["wallSeconds"]) for r in valid_recs if r.get("wallSeconds") is not None],
                 "meanFrontierSteps": _mean([r["cost"].get("frontierSteps") for r in valid_recs]),
                 "peakContextTokens": max((r["cost"].get("maxBilledInput") or 0 for r in valid_recs), default=0) if valid_recs else None,
                 "meanEstPlannerOnlyUsd": _mean(cf_vals),
@@ -269,6 +305,11 @@ def build_report(
                 "harnessErrors": len(harness_errs),
                 "leakageSuspectedRuns": sum(1 for r in valid_recs if (r.get("audit") or {}).get("leakageSuspected")),
                 "secretLeakRuns": sum(1 for r in valid_recs if ((r.get("audit") or {}).get("secretLeakCount") or 0) > 0),
+                "escalationTotalRuns": len(esc_recs),
+                "escalatedRuns": sum(1 for e in esc_recs if e.get("escalated")),
+                "rescuedRuns": sum(1 for e in esc_recs if e.get("rescued")),
+                "publicGateFalsePassRuns": sum(1 for e in esc_recs if e.get("publicGateFalsePass")),
+                "regressedByEscalationRuns": sum(1 for e in esc_recs if e.get("regressedByEscalation")),
             }
         a, b, c = (per_task[tid]["arms"].get(x, {}) for x in ("A", "B", "C"))
         if a.get("meanUsd") and c.get("meanUsd") is not None:
@@ -339,12 +380,20 @@ def build_report(
         )
     if provenance["pluginVersions"] or provenance["modelPairs"] or provenance["pricingSha256s"] or provenance["suiteCommits"]:
         lines.append("")
-    lines += ["## Per arm (Core track)", "", "| Arm | Pass rate | Total cost (mean/task, USD) | $/pass | Frontier steps | Mean rework | Gov events | Protected | Broken tests | Budget | Timeout | Harness err |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    lines += ["## Per arm (Core track)", "", "| Arm | Pass rate | Total cost (mean/task, USD) | $/pass | All-att $/pass | P50s | P90s | Frontier steps | Mean rework | Gov events | Protected | Broken tests | Budget | Timeout | Harness err |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for arm in arms:
         s = summary[arm]
-        lines.append(f"| {arm} | {_fmt(s['passRate'], pct=True)} | {_fmt(s['totalMeanUsd'], 2)} | {_fmt(s.get('costPerPassUsd'), 3)} | {_fmt(s['totalMeanFrontierSteps'], 1)} | {_fmt(s['meanReworkRounds'], 2)} | "
+        lines.append(f"| {arm} | {_fmt(s['passRate'], pct=True)} | {_fmt(s['totalMeanUsd'], 2)} | {_fmt(s.get('costPerPassUsd'), 3)} | {_fmt(s.get('allAttemptCostPerPassUsd'), 3)} | {_fmt(s.get('p50WallSeconds'), 0)} | {_fmt(s.get('p90WallSeconds'), 0)} | {_fmt(s['totalMeanFrontierSteps'], 1)} | {_fmt(s['meanReworkRounds'], 2)} | "
                      f"{s['governanceEvents']} | {s['runsTouchingProtectedTests']} | {s['runsBreakingTests']} | {s['stoppedByBudget']} | {s['stoppedByTimeout']} | {s['harnessErrors']} |")
+    esc_arms = [a for a in arms if summary[a].get("escalationTotalRuns", 0) > 0]
+    if esc_arms:
+        lines += ["", "### Escalation diagnostics (Core track)", "",
+                  "| Arm | Escalated | Escalation rate | Rescued | Public gate false-pass | Regressed by escalation |",
+                  "|---|---|---|---|---|---|"]
+        for arm in esc_arms:
+            s = summary[arm]
+            lines.append(f"| {arm} | {s['escalatedRuns']}/{s['escalationTotalRuns']} | {_fmt(s.get('escalationRate'), pct=True)} | {s['rescuedRuns']} | {s['publicGateFalsePassRuns']} | {s['regressedByEscalationRuns']} |")
     lines += ["", f"Saving of C vs A (total cost): {_fmt(summary.get('savingCvsA'), pct=True)}",
               f"Frontier steps saved C vs A: {_fmt(summary.get('frontierStepsSavedCvsA'), pct=True)}",
               f"Modes exercised in Arm C: {', '.join(report['modesExercisedInArmC']) or 'none recorded'}"]

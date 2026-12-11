@@ -46,9 +46,9 @@ from .common import (
     suite_git_commit,
     write_json,
 )
-from .cost import load_pricing
-from .usage import meter
-from .verify import verify
+from .cost import load_pricing, price_steps
+from .usage import meter, read_store, select_sessions
+from .verify import changed_files, run_public_gate, unified_diff, verify
 
 DEFAULT_APP = "/Applications/DeepSeek Harness.app"
 
@@ -298,7 +298,20 @@ def _resolved_models_snapshot(config: dict) -> dict:
     }
 
 
+def _is_escalation_arm(arm_cfg: dict) -> bool:
+    return arm_cfg.get("strategy") in ("escalate_clean", "escalate_patch")
+
+
+def _escalation_stage_arms(arm_cfg: dict, config: dict) -> tuple[str, str]:
+    esc = config.get("escalation") or {}
+    return str(arm_cfg.get("stage1Arm") or esc.get("stage1Arm") or "B"), str(arm_cfg.get("stage2Arm") or esc.get("stage2Arm") or "A")
+
+
 def _arm_providers(arm: str, config: dict) -> set[str]:
+    arm_cfg = (config.get("arms") or {}).get(arm) or {}
+    if _is_escalation_arm(arm_cfg):
+        s1, s2 = _escalation_stage_arms(arm_cfg, config)
+        return _arm_providers(s1, config) | _arm_providers(s2, config)
     resolved = resolve_arm_models(arm, config, allow_placeholder=True)
     provs: set[str] = set()
     sm = resolved.get("sessionModel") or {}
@@ -419,6 +432,209 @@ def _extract_session_ids_from_ndjson(ndjson_path: Path) -> list[str]:
     return sids[:1]
 
 
+def _stage_cost_usd(stage_dir: Path, pricing: dict, root_ids: list[str] | None) -> float:
+    usage = stage_dir / "usage.jsonl"
+    storage = stage_dir / "plugin-storage"
+    steps = []
+    if usage.is_file():
+        steps = [json.loads(ln) for ln in usage.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if storage.is_dir():
+        entries, sessions = read_store(storage)
+        seen = {(s["sid"], s.get("turn"), s.get("step"), s.get("ts"), bool(s.get("isAttempt"))) for s in steps}
+        chosen = select_sessions(sessions, entries, root_ids)
+        for e in entries.values():
+            k = (e["sid"], e.get("turn"), e.get("step"), e.get("ts"), bool(e.get("isAttempt")))
+            if e["sid"] in chosen and k not in seen:
+                steps.append(e)
+    return float(price_steps(steps, pricing, strict=False).get("usd") or 0.0)
+
+
+def _merge_stage_usage(stage_dirs: list[Path], out_usage: Path) -> None:
+    lines: list[str] = []
+    for idx, sdir in enumerate(stage_dirs, 1):
+        ufile = sdir / "usage.jsonl"
+        if not ufile.is_file():
+            continue
+        for raw in ufile.read_text(encoding="utf-8").splitlines():
+            if not raw.strip():
+                continue
+            obj = json.loads(raw)
+            obj.setdefault("stage", idx)
+            lines.append(json.dumps(obj, ensure_ascii=False))
+    if lines:
+        out_usage.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _build_escalation_handoff_prefix(golden: Path, stage1_ws: Path, gate: dict, stage1_outcome: str) -> str:
+    changes = changed_files(golden, stage1_ws)
+    diff_txt = unified_diff(golden, stage1_ws, changes, max_bytes=12000)
+    gate_reasons = "; ".join(gate.get("reasons") or []) or f"stage1 outcome: {stage1_outcome}"
+    suite_lines = [
+        f"- {s['id']}: {'PASS' if s.get('pass') else 'FAIL (exit=' + str(s.get('exitCode')) + ')'}"
+        for s in (gate.get("suites") or [])
+    ]
+    parts = [
+        "## Prior Attempt Context (Escalated from Stage 1)",
+        f"A smaller model already attempted this task in this workspace (outcome={stage1_outcome}).",
+        f"Public check gate failed: {gate_reasons}.",
+    ]
+    if suite_lines:
+        parts.append("Public check results:\n" + "\n".join(suite_lines))
+    parts.append(
+        f"Workspace changes so far: +{len(changes['added'])} / ~{len(changes['modified'])} / -{len(changes['removed'])}."
+    )
+    if diff_txt.strip():
+        parts.append("Diff against original snapshot:\n```diff\n" + diff_txt.strip() + "\n```")
+    parts.append("Continue in this workspace, fix any issues, and complete the original request below.\n\n---\n")
+    return "\n\n".join(parts)
+
+
+def _run_dsh_stage(
+    *,
+    stage_arm: str,
+    config: dict,
+    task: dict,
+    tdir: Path,
+    turns: list[dict],
+    sandbox_ws: Path,
+    sandbox_storage: Path,
+    stage_dir: Path,
+    profile: str,
+    providers_patch: Path | None,
+    permission_mode: str,
+    pricing: dict,
+    budget_cap_usd: float,
+    timeout_min: float,
+    turn1_prefix: str = "",
+) -> dict:
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    sandbox_storage.mkdir(parents=True, exist_ok=True)
+    patch_file = stage_dir / "arm-patch.yml"
+    patch_file.write_text(build_arm_patch_yaml(stage_arm, config, sandbox_storage), encoding="utf-8")
+
+    prefix, extra_env = resolve_dsh_cli()
+    env = build_dsh_env(providers=_arm_providers(stage_arm, config))
+    env.update(extra_env)
+    base_argv = list(prefix) + ["--profile", profile]
+    if providers_patch and providers_patch.is_file():
+        base_argv += ["--patch", str(providers_patch)]
+    base_argv += ["--patch", str(patch_file), "--json", "--permission-mode", permission_mode]
+
+    stop_file = stage_dir / "STOP"
+    if stop_file.exists():
+        stop_file.unlink()
+    meter_result = {"code": 0}
+
+    def _run_meter():
+        meter_result["code"] = meter(
+            sandbox_storage,
+            stage_dir,
+            pricing,
+            float(budget_cap_usd),
+            float(timeout_min),
+            stop_file=stop_file,
+        )
+
+    meter_thread = threading.Thread(target=_run_meter, daemon=True)
+    meter_thread.start()
+
+    transcript_dir = stage_dir / "transcript"
+    transcript_dir.mkdir(parents=True, exist_ok=True)
+
+    t0 = time.monotonic()
+    timeout_s = timeout_min * 60 if timeout_min > 0 else 0.0
+    outcome = "completed"
+    harness_error: str | None = None
+    session_id: str | None = None
+    turns_completed = 0
+    turn_wall_seconds: list[float] = []
+    last_exit_code = 0
+
+    try:
+        for idx, turn_spec in enumerate(turns):
+            prompt_text = assemble_turn_prompt(tdir, sandbox_ws, turn_spec)
+            if idx == 0 and turn1_prefix:
+                prompt_text = turn1_prefix + prompt_text
+            turn_argv = list(base_argv)
+            if session_id:
+                turn_argv += ["--session-id", session_id]
+            turn_argv.append("-")
+            ndjson_path = transcript_dir / (
+                "dsh-events.ndjson" if len(turns) == 1 else f"turn-{turn_spec.get('id', idx + 1)}-events.ndjson"
+            )
+            turn_t0 = time.monotonic()
+            proc = subprocess.Popen(
+                turn_argv,
+                cwd=str(sandbox_ws),
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                start_new_session=True,
+            )
+            assert proc.stdin is not None
+            proc.stdin.write(prompt_text)
+            proc.stdin.close()
+
+            def _drain_stdout(p=proc, out_p=ndjson_path):
+                assert p.stdout is not None
+                with open(out_p, "w", encoding="utf-8") as fh:
+                    for line in p.stdout:
+                        fh.write(line)
+                        fh.flush()
+
+            drain_thread = threading.Thread(target=_drain_stdout, daemon=True)
+            drain_thread.start()
+
+            while proc.poll() is None:
+                if not meter_thread.is_alive() and meter_result["code"] in (3, 4):
+                    outcome = "budget_exceeded" if meter_result["code"] == 3 else "timeout"
+                    _terminate_process_group(proc)
+                    break
+                if timeout_s > 0 and (time.monotonic() - t0) >= timeout_s:
+                    outcome = "timeout"
+                    _terminate_process_group(proc)
+                    break
+                time.sleep(0.5)
+
+            drain_thread.join(timeout=5)
+            turn_wall_seconds.append(round(time.monotonic() - turn_t0, 1))
+            last_exit_code = proc.returncode or 0
+            if outcome != "completed":
+                break
+            he = _detect_harness_error(last_exit_code, ndjson_path)
+            if he:
+                outcome = "harness_error"
+                harness_error = he
+                log(f"harness_error for {task['id']} {stage_arm} turn-{idx + 1}: {he}")
+                break
+            turns_completed += 1
+            if not session_id:
+                sids = _extract_session_ids_from_ndjson(ndjson_path)
+                if sids:
+                    session_id = sids[0]
+    finally:
+        stop_file.write_text(now_iso() + "\n", encoding="utf-8")
+        meter_thread.join(timeout=5)
+
+    if sandbox_storage.is_dir():
+        shutil.copytree(sandbox_storage, stage_dir / "plugin-storage", dirs_exist_ok=True)
+    root_ids = [session_id] if session_id else None
+    usd_spent = _stage_cost_usd(stage_dir, pricing, root_ids)
+    return {
+        "outcome": outcome,
+        "harnessError": harness_error,
+        "sessionId": session_id,
+        "turnsCompleted": turns_completed,
+        "turnWallSeconds": turn_wall_seconds,
+        "exitCode": last_exit_code,
+        "wallSeconds": round(time.monotonic() - t0, 1),
+        "costUsd": round(usd_spent, 6),
+    }
+
+
 def run_cell(
     task_id: str,
     arm: str,
@@ -437,10 +653,22 @@ def run_cell(
     task, tdir = load_task(task_id)
     turns = get_task_turns(task, tdir)
     plugin_info = detect_plugin_version(profile)
+    arm_cfg = (config.get("arms") or {}).get(arm)
+    if arm_cfg is None:
+        raise BenchError(f"Unknown arm '{arm}'. Arms: {', '.join(config['arms'])}")
 
     if dry_run:
         preview_storage = Path(f"/tmp/dry-run-{task['id']}-{arm}-run-{run_idx}/plugin-storage")
-        patch_yaml = build_arm_patch_yaml(arm, config, preview_storage, allow_placeholder=True)
+        if _is_escalation_arm(arm_cfg):
+            s1, s2 = _escalation_stage_arms(arm_cfg, config)
+            patch_yaml = (
+                f"# Stage 1 ({s1})\n"
+                + build_arm_patch_yaml(s1, config, preview_storage / "stage1", allow_placeholder=True)
+                + f"# Stage 2 ({s2})\n"
+                + build_arm_patch_yaml(s2, config, preview_storage / "stage2", allow_placeholder=True)
+            )
+        else:
+            patch_yaml = build_arm_patch_yaml(arm, config, preview_storage, allow_placeholder=True)
         gdir = golden_dir(task["id"], config)
         turn_sizes = [
             (t.get("id", idx + 1), len(assemble_turn_prompt(tdir, gdir if gdir.is_dir() else None, t).encode("utf-8")))
@@ -451,8 +679,6 @@ def run_cell(
         print(patch_yaml)
         return {"dryRun": True, "task": task["id"], "arm": arm, "run": run_idx, "campaign": campaign, "turns": turn_sizes, "patchYaml": patch_yaml, "pluginVersion": plugin_info}
 
-    if arm not in config["arms"]:
-        raise BenchError(f"Unknown arm '{arm}'. Arms: {', '.join(config['arms'])}")
     golden = golden_dir(task["id"], config)
     if not golden.exists():
         raise BenchError(f"No golden workspace for {task['id']}; run: bench.py prepare {task['id']}")
@@ -464,31 +690,15 @@ def run_cell(
     cell.mkdir(parents=True, exist_ok=True)
 
     sandbox_root = _create_isolated_sandbox(task["id"])
-    sandbox_ws = sandbox_root / "workspace"
-    sandbox_storage = sandbox_root / "plugin-storage"
-    sandbox_storage.mkdir(parents=True, exist_ok=True)
-
-    copy_tree(golden, sandbox_ws)
-    patch_file = cell / "arm-patch.yml"
-    patch_file.write_text(build_arm_patch_yaml(arm, config, sandbox_storage), encoding="utf-8")
-
-    prefix, extra_env = resolve_dsh_cli()
-    env = build_dsh_env(providers=_arm_providers(arm, config))
-    env.update(extra_env)
-
-    base_argv = list(prefix) + ["--profile", profile]
-    if providers_patch and providers_patch.is_file():
-        base_argv += ["--patch", str(providers_patch)]
-    base_argv += ["--patch", str(patch_file), "--json", "--permission-mode", permission_mode]
-
     pricing, pricing_sha = load_pricing()
     timeout_min = float(config["timeouts"]["perTaskMinutes"])
+    budget_usd = float(config["budget"]["perTaskUsd"])
     meta = {
         "task": task["id"],
         "arm": arm,
         "run": run_idx,
         "campaignId": campaign,
-        "workspace": str(sandbox_ws),
+        "workspace": str(sandbox_root / "workspace"),
         "isolatedSandbox": True,
         "createdAt": now_iso(),
         "status": "running",
@@ -499,136 +709,147 @@ def run_cell(
         "hostEnv": host_environment(),
         "pluginVersion": plugin_info,
         "resolvedModels": _resolved_models_snapshot(config),
-        "budgetCapUsd": config["budget"]["perTaskUsd"],
+        "budgetCapUsd": budget_usd,
         "timeoutMinutes": timeout_min,
-        "models": config["arms"][arm].get("models"),
+        "models": arm_cfg.get("models"),
         "turnsTotal": len(turns),
     }
     write_json(cell / "meta.json", meta)
 
-    stop_file = cell / "STOP"
-    if stop_file.exists():
-        stop_file.unlink()
-    meter_result = {"code": 0}
-
-    def _run_meter():
-        meter_result["code"] = meter(
-            sandbox_storage,
-            cell,
-            pricing,
-            float(config["budget"]["perTaskUsd"]),
-            timeout_min,
-            stop_file=stop_file,
-        )
-
-    meter_thread = threading.Thread(target=_run_meter, daemon=True)
-    meter_thread.start()
-
-    transcript_dir = cell / "transcript"
-    transcript_dir.mkdir(parents=True, exist_ok=True)
-
     t0 = time.monotonic()
-    timeout_s = timeout_min * 60 if timeout_min > 0 else 0.0
-    outcome = "completed"
-    harness_error: str | None = None
-    session_id: str | None = None
-    turns_completed = 0
-    turn_wall_seconds: list[float] = []
-    last_exit_code = 0
-
     try:
-        try:
-            for idx, turn_spec in enumerate(turns):
-                prompt_text = assemble_turn_prompt(tdir, sandbox_ws, turn_spec)
-                turn_argv = list(base_argv)
-                if session_id:
-                    turn_argv += ["--session-id", session_id]
-                turn_argv.append("-")
-                ndjson_path = transcript_dir / (
-                    "dsh-events.ndjson" if len(turns) == 1 else f"turn-{turn_spec.get('id', idx + 1)}-events.ndjson"
-                )
-                turn_t0 = time.monotonic()
-                proc = subprocess.Popen(
-                    turn_argv,
-                    cwd=str(sandbox_ws),
-                    env=env,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    errors="replace",
-                    start_new_session=True,
-                )
-                assert proc.stdin is not None
-                proc.stdin.write(prompt_text)
-                proc.stdin.close()
+        if not _is_escalation_arm(arm_cfg):
+            sandbox_ws = sandbox_root / "workspace"
+            sandbox_storage = sandbox_root / "plugin-storage"
+            copy_tree(golden, sandbox_ws)
+            res = _run_dsh_stage(
+                stage_arm=arm, config=config, task=task, tdir=tdir, turns=turns,
+                sandbox_ws=sandbox_ws, sandbox_storage=sandbox_storage, stage_dir=cell,
+                profile=profile, providers_patch=providers_patch, permission_mode=permission_mode,
+                pricing=pricing, budget_cap_usd=budget_usd, timeout_min=timeout_min,
+            )
+            final_ws = sandbox_ws
+            meta_update = {
+                "status": "finished",
+                "outcome": res["outcome"],
+                "finishedAt": now_iso(),
+                "wallSeconds": res["wallSeconds"],
+                "turnsCompleted": res["turnsCompleted"],
+                "turnWallSeconds": res["turnWallSeconds"],
+                "exitCode": res["exitCode"],
+            }
+            if res["harnessError"]:
+                meta_update["harnessError"] = res["harnessError"]
+            if res["sessionId"]:
+                meta_update["rootSessionIds"] = [res["sessionId"]]
+            meta = load_json(cell / "meta.json")
+            meta.update(meta_update)
+            write_json(cell / "meta.json", meta)
+            if res["outcome"] != "harness_error":
+                verify(task["id"], final_ws, cell / "verify")
+        else:
+            s1_arm, s2_arm = _escalation_stage_arms(arm_cfg, config)
+            esc_cfg = config.get("escalation") or {}
+            s1_cap_usd = min(budget_usd, float(esc_cfg.get("stage1Usd", 1.0)))
+            s1_cap_min = min(timeout_min, float(esc_cfg.get("stage1Minutes", 10.0)))
 
-                def _drain_stdout(p=proc, out_p=ndjson_path):
-                    assert p.stdout is not None
-                    with open(out_p, "w", encoding="utf-8") as fh:
-                        for line in p.stdout:
-                            fh.write(line)
-                            fh.flush()
+            s1_ws = sandbox_root / "stage1-workspace"
+            s1_storage = sandbox_root / "stage1-storage"
+            copy_tree(golden, s1_ws)
+            s1_dir = cell / "stage1"
+            s1_res = _run_dsh_stage(
+                stage_arm=s1_arm, config=config, task=task, tdir=tdir, turns=turns,
+                sandbox_ws=s1_ws, sandbox_storage=s1_storage, stage_dir=s1_dir,
+                profile=profile, providers_patch=providers_patch, permission_mode=permission_mode,
+                pricing=pricing, budget_cap_usd=s1_cap_usd, timeout_min=s1_cap_min,
+            )
 
-                drain_thread = threading.Thread(target=_drain_stdout, daemon=True)
-                drain_thread.start()
+            escalated = False
+            skipped_reason: str | None = None
+            gate_res: dict = {"pass": False, "reasons": ["stage1 harness_error"], "wallSeconds": 0.0, "suites": []}
+            s2_res: dict | None = None
+            final_ws = s1_ws
+            final_outcome = s1_res["outcome"]
+            final_storage = s1_storage
 
-                while proc.poll() is None:
-                    if not meter_thread.is_alive() and meter_result["code"] in (3, 4):
-                        outcome = "budget_exceeded" if meter_result["code"] == 3 else "timeout"
-                        _terminate_process_group(proc)
-                        break
-                    if timeout_s > 0 and (time.monotonic() - t0) >= timeout_s:
-                        outcome = "timeout"
-                        _terminate_process_group(proc)
-                        break
-                    time.sleep(0.5)
+            if s1_res["outcome"] != "harness_error":
+                gate_res = run_public_gate(task["id"], s1_ws, cell / "public-gate", golden=golden, config=config)
+                if s1_res["outcome"] == "completed" and gate_res.get("pass"):
+                    final_outcome = "completed"
+                else:
+                    rem_usd = round(budget_usd - s1_res["costUsd"], 6)
+                    elapsed_min = (time.monotonic() - t0) / 60.0
+                    rem_min = round(timeout_min - elapsed_min, 3)
+                    if rem_usd <= 0.05:
+                        skipped_reason = "budget_exhausted"
+                    elif rem_min <= 0.5:
+                        skipped_reason = "time_exhausted"
+                    else:
+                        escalated = True
+                        s2_ws = sandbox_root / "stage2-workspace"
+                        s2_storage = sandbox_root / "stage2-storage"
+                        prefix_txt = ""
+                        if arm_cfg.get("strategy") == "escalate_patch":
+                            copy_tree(s1_ws, s2_ws)
+                            prefix_txt = _build_escalation_handoff_prefix(golden, s1_ws, gate_res, s1_res["outcome"])
+                        else:
+                            copy_tree(golden, s2_ws)
+                        s2_dir = cell / "stage2"
+                        s2_res = _run_dsh_stage(
+                            stage_arm=s2_arm, config=config, task=task, tdir=tdir, turns=turns,
+                            sandbox_ws=s2_ws, sandbox_storage=s2_storage, stage_dir=s2_dir,
+                            profile=profile, providers_patch=providers_patch, permission_mode=permission_mode,
+                            pricing=pricing, budget_cap_usd=rem_usd, timeout_min=rem_min,
+                            turn1_prefix=prefix_txt,
+                        )
+                        final_ws = s2_ws
+                        final_outcome = s2_res["outcome"]
+                        final_storage = s2_storage
 
-                drain_thread.join(timeout=5)
-                turn_wall_seconds.append(round(time.monotonic() - turn_t0, 1))
-                last_exit_code = proc.returncode or 0
-                if outcome != "completed":
-                    break
-                he = _detect_harness_error(last_exit_code, ndjson_path)
-                if he:
-                    outcome = "harness_error"
-                    harness_error = he
-                    log(f"harness_error for {task['id']} {arm} run-{run_idx} turn-{idx + 1}: {he}")
-                    break
-                turns_completed += 1
-                if not session_id:
-                    sids = _extract_session_ids_from_ndjson(ndjson_path)
-                    if sids:
-                        session_id = sids[0]
-        finally:
-            stop_file.write_text(now_iso() + "\n", encoding="utf-8")
-            meter_thread.join(timeout=5)
+            stage_dirs = [s1_dir] + ([cell / "stage2"] if s2_res is not None else [])
+            _merge_stage_usage(stage_dirs, cell / "usage.jsonl")
+            if final_storage.is_dir():
+                shutil.copytree(final_storage, cell / "plugin-storage", dirs_exist_ok=True)
+            root_ids = [r["sessionId"] for r in ([s1_res] + ([s2_res] if s2_res else [])) if r.get("sessionId")]
+            meta = load_json(cell / "meta.json")
+            meta.update({
+                "status": "finished",
+                "outcome": final_outcome,
+                "finishedAt": now_iso(),
+                "wallSeconds": round(time.monotonic() - t0, 1),
+                "turnsCompleted": (s2_res or s1_res)["turnsCompleted"],
+                "turnWallSeconds": (s2_res or s1_res)["turnWallSeconds"],
+                "exitCode": (s2_res or s1_res)["exitCode"],
+                "rootSessionIds": root_ids,
+                "escalation": {
+                    "strategy": arm_cfg.get("strategy"),
+                    "stage1Arm": s1_arm,
+                    "stage2Arm": s2_arm,
+                    "escalated": escalated,
+                    "skippedReason": skipped_reason,
+                    "stage1Outcome": s1_res["outcome"],
+                    "stage1CostUsd": s1_res["costUsd"],
+                    "stage1WallSeconds": s1_res["wallSeconds"],
+                    "publicGatePass": bool(gate_res.get("pass")),
+                    "publicGateReasons": gate_res.get("reasons") or [],
+                    "publicGateWallSeconds": gate_res.get("wallSeconds") or 0.0,
+                    "stage2Outcome": s2_res["outcome"] if s2_res else None,
+                    "stage2CostUsd": s2_res["costUsd"] if s2_res else 0.0,
+                    "stage2WallSeconds": s2_res["wallSeconds"] if s2_res else 0.0,
+                },
+            })
+            err_msg = (s2_res or s1_res).get("harnessError")
+            if err_msg:
+                meta["harnessError"] = err_msg
+            write_json(cell / "meta.json", meta)
+            if final_outcome != "harness_error":
+                verify(task["id"], final_ws, cell / "verify")
+                if escalated and s1_res["outcome"] != "harness_error":
+                    verify(task["id"], s1_ws, cell / "stage1-verify")
 
-        wall_seconds = round(time.monotonic() - t0, 1)
-        meta = load_json(cell / "meta.json")
-        meta.update({
-            "status": "finished",
-            "outcome": outcome,
-            "finishedAt": now_iso(),
-            "wallSeconds": wall_seconds,
-            "turnsCompleted": turns_completed,
-            "turnWallSeconds": turn_wall_seconds,
-            "exitCode": last_exit_code,
-        })
-        if harness_error:
-            meta["harnessError"] = harness_error
-        if session_id:
-            meta["rootSessionIds"] = [session_id]
-        write_json(cell / "meta.json", meta)
-
-        cell_storage = cell / "plugin-storage"
-        if sandbox_storage.is_dir():
-            shutil.copytree(sandbox_storage, cell_storage, dirs_exist_ok=True)
-        if outcome != "harness_error":
-            verify(task["id"], sandbox_ws, cell / "verify")
         if keep_workspace:
-            copy_tree(sandbox_ws, cell / "workspace")
-        return collect(cell)
+            copy_tree(final_ws, cell / "workspace")
+        return collect(cell, config=config)
     finally:
         remove_tree(sandbox_root)
 
