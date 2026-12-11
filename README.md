@@ -1,14 +1,20 @@
-# DSH-Orchestrator three-arm benchmark suite
+# DSH-Orchestrator benchmark suite
 
-A controlled comparison of three ways to run the same coding tasks in DeepSeek Harness (DSH):
+A controlled comparison of orchestration and escalation strategies in DeepSeek Harness (DSH):
 
 | Arm | Configuration |
 |---|---|
 | **A** | flagship model end to end |
 | **B** | cheap/free model end to end |
-| **C** | DSH-Orchestrator 0.8.5: flagship Planner + cheap/free Executor (`executionMode: auto`, so inline, isolated and self are all available) |
+| **C** | DSH-Orchestrator (`v0.8.6`): flagship Planner + cheap/free Executor (`executionMode: auto`, so inline, isolated and self are all available) |
+| **D1 / D2** | cheap-first (`B`) with a runtime-visible `publicGate` (`10m/$1` or `14m/$1`), escalating to flagship (`A`) on failure (`D1`: clean restart; `D2`: continue Stage-1 workspace/diff; `$4 / 25m` total cap) |
 
-This folder contains the 12-task benchmark suite (10 Core + 2 Extension tasks) and the headless run, verification, and reporting machinery requested in `docs/requirements-brief.md`.
+This repository contains **18 calibrated tasks** (**10 Core + 2 Extension + 6 Held-out** across 6 open-source repositories) and the headless run, verification, blinded rubric, and reporting machinery requested in `docs/requirements-brief.md`.
+
+For complete `v0.8.6` empirical results across Dev and Held-out (`396` adjudicated records across 5 campaigns), see:
+- [docs/report-v086-summary.en.md](docs/report-v086-summary.en.md) (English)
+- [docs/report-v086-summary.zh.md](docs/report-v086-summary.zh.md) (简体中文)
+- [docs/heldout-v086-protocol-freeze.md](docs/heldout-v086-protocol-freeze.md) (Pre-registration & SHA-256 freeze manifest)
 
 ## Task suite
 
@@ -55,7 +61,20 @@ Kept separate from the 10-task core summary so the core table stays apples-to-ap
 | E01 | E1 multi-turn | ky (TypeScript) | `T02` split into 3 sequential user turns in one session (`--session-id`) | inline |
 | E02 | E2 high-context | click (Python) | Turn 1 seeds ~420KB repo `contextPack` (>=100K tokens); Turn 2 runs `T06` fix | isolated (`high_context`) |
 
-Automated runner: `python3 tools/bench.py run <task|all> --campaign <id> [--config config/campaigns/<group>.json] [--track core|extension|all] --arm <all|A|B|C|A,C> [--run N] [--resume] [--dry-run]`.
+### Held-out track (6 unseen tasks across 3 new MIT repositories)
+
+Kept strictly separate from `core`/`extension` (`--track heldout`), with explicit `publicGate` checks for `D1/D2` escalation:
+
+| ID | Category | Repo (language) | Contract |
+|---|---|---|---|
+| H01 | 4.2 easy | pallets-eco/blinker (Python) | `Namespace.has_signal(name)` query without mutating namespace |
+| H02 | 4.2 easy | lukeed/clsx (JavaScript/TS) | `clsx/join-strings` subpath entry (ESM + CJS + `.d.ts`) |
+| H03 | 4.1 cross-function | chalk/supports-color (JavaScript/TS) | explicit `options.env` without `process.env` fallback or cache leakage |
+| H04 | 4.1 cross-signal | pallets-eco/blinker (Python) | `Namespace.muted_all()` context manager (nesting, exceptions, isolation) |
+| H05 | 4.4 compat + docs | lukeed/clsx (JavaScript/TS) | `joinClasses` named export on `clsx/lite` across ESM, CJS, TS, and runnable `readme.md` |
+| H06 | 4.4 edge cases | chalk/supports-color (JavaScript/TS) | `options.maxLevel` upper clamp (`0\|1\|2\|3`) without inventing color |
+
+Automated runner: `python3 tools/bench.py run <task|all> --campaign <id> [--config config/campaigns/<group>.json] [--track dev|core|extension|heldout] --arm <all|A|B|C|D1|D2|A,C> [--run N] [--resume] [--dry-run]`.
 
 When reusing an unchanged baseline arm from another compatible campaign, pass `--reuse-arm ARM=CAMPAIGN_ID` to `bench.py report` (e.g. `--reuse-arm B=v0.8.6__g2_sol_luna`) so `report.md` and `summary.json` explicitly disclose the non-contemporaneous source and verify model/plugin/pricing parity.
 
@@ -91,22 +110,22 @@ Then run `bench.py run all --campaign <id> --arm all --resume` (or follow the ma
 
 ## Validation status
 
-All 12 tasks (`T01`–`T10`, `E01`–`E02`) have been prepared and runtime-calibrated (`status: valid`; see `docs/VALIDATION.md` and `tasks/*/calibration.json`):
+All 18 tasks (`T01`–`T10`, `E01`–`E02`, `H01`–`H06`) have been prepared and runtime-calibrated (`status: valid`; see `docs/VALIDATION.md` and `tasks/*/calibration.json`):
 
-- all twelve golden snapshots build with a single commit and no upstream history;
-- every pre/hidden/reference patch applies, hidden patches touch only protected test paths, and golden + patches reproduces the upstream commit byte-for-byte;
+- all 18 golden snapshots build with a single commit and no upstream history;
+- every pre/hidden/reference patch applies cleanly, hidden patches touch only protected test paths, and Dev bug-fix golden + patches reproduce upstream commits byte-for-byte;
 - `parse_tap` strips temporary verification workspace prefixes so `ava` failure IDs stay deterministic across runs;
-- tooling self-tests cover parsers, cost, meter, counterfactual parity, external sandbox / campaign drift guards, transcript audit, and report generation.
+- tooling self-tests (`47` tests) cover parsers, cost, meter, counterfactual parity, `publicGate` cumulative deadlines & tri-state verdicts, paired `D1/D2` `pairId` reuse, deduplicated actual spend, external sandbox / campaign drift guards, transcript audit, and report generation.
 
 ## Layout
 
 ```
-config/      suite.json (arms, models, budget, timeouts), pricing.json, price-table-reference.json
-docs/        PROTOCOL.md, RECORDING.md, ADJUDICATION.md, VALIDATION.md, requirements-brief.md
-tasks/       T01 … T10
+config/      suite.json, pricing.json, price-table-reference.json, campaigns/*.json
+docs/        PROTOCOL.md, RECORDING.md, ADJUDICATION.md, VALIDATION.md, report-v086-summary.{zh,en}.md, heldout-v086-protocol-freeze.md
+tasks/       T01 … T10, E01 … E02, H01 … H06
 tools/       bench.py and benchlib/ (standard library only), selftest/, maintainer/
 ```
 
 ## Licences
 
-The task patches and acceptance tests in `tasks/*/setup`, `tasks/*/hidden` and `tasks/*/reference` are excerpts of the upstream projects: click (BSD-3-Clause, © Pallets), ky (MIT, © Sindre Sorhus), commander.js (MIT, © TJ Holowaychuk and contributors). They stay under those licences. The repositories themselves are fetched from GitHub at the pinned commits by `bench.py prepare`.
+The task patches and acceptance tests in `tasks/*/setup`, `tasks/*/hidden` and `tasks/*/reference` are excerpts or extensions of the upstream projects: click (BSD-3-Clause, © Pallets), ky (MIT, © Sindre Sorhus), commander.js (MIT, © TJ Holowaychuk and contributors), blinker (MIT, © Pallets), clsx (MIT, © Luke Edwards), and supports-color (MIT, © Sindre Sorhus). They stay under those licences. The repositories themselves are fetched from GitHub at the pinned commits by `bench.py prepare`.
