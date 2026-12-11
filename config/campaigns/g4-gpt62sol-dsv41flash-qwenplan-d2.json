@@ -8,7 +8,7 @@
     },
     "cheap": {
       "provider": "qwen-token-plan-cn",
-      "model": "deepseek-v4.1-flash",
+      "model": "deepseek-v4.1-flash-1017",
       "reasoningEffort": ""
     }
   },

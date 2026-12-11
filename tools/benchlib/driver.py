@@ -214,7 +214,30 @@ def build_arm_patch_yaml(arm: str, config: dict, storage_dir: Path, *, allow_pla
     sm = resolved["sessionModel"]
     pc = resolved["pluginConfig"]
 
-    lines = [
+    lines: list[str] = []
+    uses_qwen_ds_flash = (
+        (sm.get("provider") == "qwen-token-plan-cn" and sm.get("model") == "deepseek-v4.1-flash-1017")
+        or (pc.get("executorProvider") == "qwen-token-plan-cn" and pc.get("executorModel") == "deepseek-v4.1-flash-1017")
+        or (pc.get("plannerProvider") == "qwen-token-plan-cn" and pc.get("plannerModel") == "deepseek-v4.1-flash-1017")
+    )
+    if uses_qwen_ds_flash:
+        lines += [
+            "- id: llm-pi-ai",
+            '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+            "  config:",
+            "    providers:",
+            "      qwen-token-plan-cn:",
+            "        models:",
+            "          - id: deepseek-v4.1-flash-1017",
+            "            name: DeepSeek V4.1 Flash",
+            "            contextWindow: 1000000",
+            "            maxTokens: 384000",
+            "            input:",
+            "              - text",
+            "              - image",
+        ]
+
+    lines += [
         "- id: agent-default-model",
         '  name: "@deepseek-ai/dsh-agent-default-model"',
         "  config:",
