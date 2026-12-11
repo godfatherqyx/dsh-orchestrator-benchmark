@@ -488,43 +488,65 @@ def _escalation_trigger_reason(s1_outcome: str, gate_res: dict) -> str:
 def _try_reuse_paired_stage1(
     *,
     arm: str,
+    config: dict,
     results_dir: Path,
     task_id: str,
-    run_idx: int,
+    pair_id: str | None,
     cell: Path,
     s1_ws_dst: Path,
 ) -> dict | None:
-    """When running D2 alongside D1, reuse D1's exact Stage-1 snapshot & public gate for paired ablation."""
-    if arm != "D2" or not results_dir:
+    """When running D2 in paired mode, require D1's atomic stage1-ready.json matching pairId & patchSha256."""
+    arms_cfg = config.get("arms") or {}
+    if arm != "D2" or not pair_id or "D1" not in arms_cfg:
         return None
-    d1_cell = results_dir / task_id / "D1" / f"run-{run_idx}"
-    d1_meta_path = d1_cell / "meta.json"
-    d1_ws = d1_cell / "stage1-workspace"
-    d1_gate = d1_cell / "public-gate" / "public-gate.json"
-    if not (d1_meta_path.is_file() and d1_ws.is_dir() and d1_gate.is_file()):
-        return None
-    d1_meta = load_json(d1_meta_path)
-    d1_esc = d1_meta.get("escalation") or {}
-    if d1_esc.get("stage1Outcome") == "harness_error":
-        return None
+    d1_root = results_dir / task_id / "D1"
+    if not d1_root.is_dir():
+        raise BenchError(f"Paired D2 requires completed D1 snapshot for pairId='{pair_id}', but {d1_root} does not exist")
+    matched_cell: Path | None = None
+    for cand in sorted(d1_root.glob("run-*")):
+        mpath = cand / "meta.json"
+        if not mpath.is_file():
+            continue
+        m = load_json(mpath)
+        if (m.get("escalation") or {}).get("pairId") == pair_id and m.get("outcome") != "harness_error":
+            matched_cell = cand
+            break
+    if matched_cell is None:
+        raise BenchError(f"Paired D2 could not find a non-error D1 cell for pairId='{pair_id}'")
+
+    ready_path = matched_cell / "stage1-ready.json"
+    d1_ws = matched_cell / "stage1-workspace"
+    d1_gate = matched_cell / "public-gate" / "public-gate.json"
+    d1_patch = matched_cell / "public-gate" / "agent.patch"
+    if not (ready_path.is_file() and d1_ws.is_dir() and d1_gate.is_file() and d1_patch.is_file()):
+        raise BenchError(f"Paired D1 snapshot for pairId='{pair_id}' at {matched_cell} is incomplete (missing stage1-ready.json or workspace); refusing unpaired fallback")
+    ready = load_json(ready_path)
+    if ready.get("pairId") != pair_id:
+        raise BenchError(f"Paired D1 stage1-ready.json pairId mismatch: {ready.get('pairId')} != {pair_id}")
+    actual_patch_sha = sha256_file(d1_patch)
+    if ready.get("patchSha256") != actual_patch_sha:
+        raise BenchError(f"Paired D1 patchSha256 mismatch for pairId='{pair_id}': {ready.get('patchSha256')} != {actual_patch_sha}")
+
     copy_tree(d1_ws, s1_ws_dst)
-    if (d1_cell / "stage1").is_dir():
-        copy_tree(d1_cell / "stage1", cell / "stage1")
-    copy_tree(d1_cell / "public-gate", cell / "public-gate")
-    if (d1_cell / "stage1-verify").is_dir():
-        copy_tree(d1_cell / "stage1-verify", cell / "stage1-verify")
+    if (matched_cell / "stage1").is_dir():
+        copy_tree(matched_cell / "stage1", cell / "stage1")
+    copy_tree(matched_cell / "public-gate", cell / "public-gate")
+    if (matched_cell / "stage1-verify").is_dir():
+        copy_tree(matched_cell / "stage1-verify", cell / "stage1-verify")
+    d1_meta = load_json(matched_cell / "meta.json")
     gate_res = load_json(d1_gate)
     s1_res = {
-        "outcome": d1_esc.get("stage1Outcome", "completed"),
+        "outcome": ready.get("stage1StopReason", "completed"),
         "harnessError": None,
         "sessionId": (d1_meta.get("rootSessionIds") or [None])[0],
         "turnsCompleted": d1_meta.get("turnsCompleted", 0),
         "turnWallSeconds": d1_meta.get("turnWallSeconds", []),
         "exitCode": d1_meta.get("exitCode", 0),
-        "wallSeconds": float(d1_esc.get("stage1WallSeconds") or 0.0),
-        "costUsd": float(d1_esc.get("stage1CostUsd") or 0.0),
+        "wallSeconds": float(ready.get("stage1WallSeconds") or 0.0),
+        "costUsd": float(ready.get("stage1CostUsd") or 0.0),
+        "overspendUsd": float(ready.get("stage1OverspendUsd") or 0.0),
     }
-    return {"s1_res": s1_res, "gate_res": gate_res, "reused_from": f"D1/run-{run_idx}"}
+    return {"s1_res": s1_res, "gate_res": gate_res, "reused_from": f"D1/{matched_cell.name}", "patch_sha": actual_patch_sha}
 
 
 def _merge_stage_usage(stage_dirs: list[Path], out_usage: Path) -> None:
@@ -543,9 +565,14 @@ def _merge_stage_usage(stage_dirs: list[Path], out_usage: Path) -> None:
         out_usage.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _build_escalation_handoff_prefix(golden: Path, stage1_ws: Path, gate: dict, stage1_outcome: str) -> str:
-    changes = changed_files(golden, stage1_ws)
-    diff_txt = unified_diff(golden, stage1_ws, changes, max_bytes=12000)
+def _build_escalation_handoff_prefix(
+    golden: Path,
+    stage1_ws: Path,
+    gate: dict,
+    stage1_outcome: str,
+    *,
+    include_patch: bool,
+) -> str:
     gate_reasons = "; ".join(gate.get("reasons") or []) or f"stage1 outcome: {stage1_outcome}"
     suite_lines = [
         f"- {s['id']}: {'PASS' if s.get('pass') else 'FAIL (exit=' + str(s.get('exitCode')) + ')'}"
@@ -553,17 +580,22 @@ def _build_escalation_handoff_prefix(golden: Path, stage1_ws: Path, gate: dict, 
     ]
     parts = [
         "## Prior Attempt Context (Escalated from Stage 1)",
-        f"A smaller model already attempted this task in this workspace (outcome={stage1_outcome}).",
-        f"Public check gate failed: {gate_reasons}.",
+        f"A smaller model attempted this task before escalation (stop reason: {stage1_outcome}).",
+        f"Public check gate failed ({gate.get('verdict', 'fail')}): {gate_reasons}.",
     ]
     if suite_lines:
         parts.append("Public check results:\n" + "\n".join(suite_lines))
-    parts.append(
-        f"Workspace changes so far: +{len(changes['added'])} / ~{len(changes['modified'])} / -{len(changes['removed'])}."
-    )
-    if diff_txt.strip():
-        parts.append("Diff against original snapshot:\n```diff\n" + diff_txt.strip() + "\n```")
-    parts.append("Continue in this workspace, fix any issues, and complete the original request below.\n\n---\n")
+    if include_patch:
+        changes = changed_files(golden, stage1_ws)
+        diff_txt = unified_diff(golden, stage1_ws, changes, max_bytes=12000)
+        parts.append(
+            f"Workspace changes from Stage 1: +{len(changes['added'])} / ~{len(changes['modified'])} / -{len(changes['removed'])}."
+        )
+        if diff_txt.strip():
+            parts.append("Diff against original snapshot:\n```diff\n" + diff_txt.strip() + "\n```")
+        parts.append("Continue in this workspace, fix any issues, and complete the original request below.\n\n---\n")
+    else:
+        parts.append("You are starting from a clean original snapshot. Complete the original request below while avoiding the failure above.\n\n---\n")
     return "\n\n".join(parts)
 
 
@@ -630,6 +662,12 @@ def _run_dsh_stage(
 
     try:
         for idx, turn_spec in enumerate(turns):
+            if idx > 0 and budget_cap_usd > 0:
+                if sandbox_storage.is_dir():
+                    shutil.copytree(sandbox_storage, stage_dir / "plugin-storage", dirs_exist_ok=True)
+                if _stage_cost_usd(stage_dir, pricing, [session_id] if session_id else None) >= budget_cap_usd:
+                    outcome = "budget_exceeded"
+                    break
             prompt_text = assemble_turn_prompt(tdir, sandbox_ws, turn_spec)
             if idx == 0 and turn1_prefix:
                 prompt_text = turn1_prefix + prompt_text
@@ -701,6 +739,13 @@ def _run_dsh_stage(
         shutil.copytree(sandbox_storage, stage_dir / "plugin-storage", dirs_exist_ok=True)
     root_ids = [session_id] if session_id else None
     usd_spent = _stage_cost_usd(stage_dir, pricing, root_ids)
+    # Reconcile post-exit budget/timeout status so last-step overspend is never mislabelled 'completed'.
+    if outcome == "completed":
+        if meter_result["code"] == 3 or (budget_cap_usd > 0 and usd_spent >= budget_cap_usd):
+            outcome = "budget_exceeded"
+        elif meter_result["code"] == 4:
+            outcome = "timeout"
+    overspend_usd = round(max(0.0, usd_spent - budget_cap_usd), 6) if budget_cap_usd > 0 else 0.0
     return {
         "outcome": outcome,
         "harnessError": harness_error,
@@ -710,6 +755,7 @@ def _run_dsh_stage(
         "exitCode": last_exit_code,
         "wallSeconds": round(time.monotonic() - t0, 1),
         "costUsd": round(usd_spent, 6),
+        "overspendUsd": overspend_usd,
     }
 
 
@@ -725,6 +771,8 @@ def run_cell(
     dry_run: bool = False,
     keep_workspace: bool = False,
     config_path: Path | None = None,
+    pair_id: str | None = None,
+    budget_cap_override: float | None = None,
 ) -> dict:
     """Execute one (task, arm, run) cell end-to-end via headless DSH CLI in an external sandbox."""
     config = load_suite_config(config_path) if config_path is not None else load_suite_config()
@@ -771,6 +819,8 @@ def run_cell(
     pricing, pricing_sha = load_pricing()
     timeout_min = float(config["timeouts"]["perTaskMinutes"])
     budget_usd = float(config["budget"]["perTaskUsd"])
+    if budget_cap_override is not None:
+        budget_usd = min(budget_usd, float(budget_cap_override))
     meta = {
         "task": task["id"],
         "arm": arm,
@@ -835,9 +885,12 @@ def run_cell(
             s1_storage = sandbox_root / "stage1-storage"
             s1_dir = cell / "stage1"
             reused = _try_reuse_paired_stage1(
-                arm=arm, results_dir=results_dir, task_id=task["id"], run_idx=run_idx, cell=cell, s1_ws_dst=s1_ws,
+                arm=arm, config=config, results_dir=results_dir, task_id=task["id"],
+                pair_id=pair_id, cell=cell, s1_ws_dst=s1_ws,
             )
             reused_from = reused["reused_from"] if reused else None
+            archival_wall_s = 0.0
+            patch_sha = reused["patch_sha"] if reused else None
             if reused:
                 s1_res = reused["s1_res"]
                 gate_res = reused["gate_res"]
@@ -852,12 +905,37 @@ def run_cell(
                     profile=profile, providers_patch=providers_patch, permission_mode=permission_mode,
                     pricing=pricing, budget_cap_usd=s1_cap_usd, timeout_min=s1_cap_min,
                 )
-                gate_res = {"pass": False, "reasons": ["stage1 harness_error"], "wallSeconds": 0.0, "suites": []}
+                gate_res = {"verdict": "indeterminate", "pass": False, "reasons": ["stage1 harness_error"], "wallSeconds": 0.0, "suites": []}
                 if s1_res["outcome"] != "harness_error":
-                    gate_res = run_public_gate(task["id"], s1_ws, cell / "public-gate", golden=golden, config=config)
-                    if arm == "D1" and "D2" in (config.get("arms") or {}):
+                    total_deadline = t0 + (timeout_min * 60.0 if timeout_min > 0 else 86400.0)
+                    gate_res = run_public_gate(
+                        task["id"], s1_ws, cell / "public-gate", golden=golden, config=config, total_deadline=total_deadline,
+                    )
+                # Exclude archival copy time from Stage-2 clock so paired D1 and D2 share the exact same remaining time.
+                prior_elapsed_s = round(float(s1_res["wallSeconds"]) + float(gate_res.get("wallSeconds") or 0.0), 2)
+                if s1_res["outcome"] != "harness_error":
+                    patch_file = cell / "public-gate" / "agent.patch"
+                    patch_sha = sha256_file(patch_file) if patch_file.is_file() else None
+                    if arm == "D1" and "D2" in (config.get("arms") or {}) and pair_id:
+                        at0 = time.monotonic()
                         copy_tree(s1_ws, cell / "stage1-workspace")
-                prior_elapsed_s = time.monotonic() - t0
+                        ready_tmp = cell / ".stage1-ready.json.tmp"
+                        write_json(ready_tmp, {
+                            "pairId": pair_id,
+                            "task": task["id"],
+                            "suiteConfigSha256": meta["suiteConfigSha256"],
+                            "patchSha256": patch_sha,
+                            "stage1StopReason": s1_res["outcome"],
+                            "stage1CostUsd": s1_res["costUsd"],
+                            "stage1OverspendUsd": s1_res.get("overspendUsd", 0.0),
+                            "stage1WallSeconds": s1_res["wallSeconds"],
+                            "publicGatePass": bool(gate_res.get("pass")),
+                            "publicGateVerdict": gate_res.get("verdict"),
+                            "publicGateReasons": gate_res.get("reasons") or [],
+                            "publicGateWallSeconds": gate_res.get("wallSeconds") or 0.0,
+                        })
+                        os.replace(ready_tmp, cell / "stage1-ready.json")
+                        archival_wall_s = round(time.monotonic() - at0, 2)
 
             escalated = False
             skipped_reason: str | None = None
@@ -877,32 +955,37 @@ def run_cell(
                     rem_min = round(timeout_min - (prior_elapsed_s / 60.0), 3)
                     if rem_usd <= 0.05:
                         skipped_reason = "budget_exhausted"
-                    elif rem_min <= 0.5:
+                    elif rem_min <= 0.25:
                         skipped_reason = "time_exhausted"
                     else:
-                        escalated = True
                         ht0 = time.monotonic()
                         s2_ws = sandbox_root / "stage2-workspace"
                         s2_storage = sandbox_root / "stage2-storage"
-                        prefix_txt = ""
-                        if arm_cfg.get("strategy") == "escalate_patch":
+                        is_patch = arm_cfg.get("strategy") == "escalate_patch"
+                        if is_patch:
                             copy_tree(s1_ws, s2_ws)
-                            prefix_txt = _build_escalation_handoff_prefix(golden, s1_ws, gate_res, s1_res["outcome"])
                         else:
                             copy_tree(golden, s2_ws)
+                        prefix_txt = _build_escalation_handoff_prefix(
+                            golden, s1_ws, gate_res, s1_res["outcome"], include_patch=is_patch,
+                        )
                         handoff_wall_s = round(time.monotonic() - ht0, 2)
                         rem_min_after_handoff = round(rem_min - (handoff_wall_s / 60.0), 3)
-                        s2_dir = cell / "stage2"
-                        s2_res = _run_dsh_stage(
-                            stage_arm=s2_arm, config=config, task=task, tdir=tdir, turns=turns,
-                            sandbox_ws=s2_ws, sandbox_storage=s2_storage, stage_dir=s2_dir,
-                            profile=profile, providers_patch=providers_patch, permission_mode=permission_mode,
-                            pricing=pricing, budget_cap_usd=rem_usd, timeout_min=max(0.25, rem_min_after_handoff),
-                            turn1_prefix=prefix_txt,
-                        )
-                        final_ws = s2_ws
-                        final_outcome = s2_res["outcome"]
-                        final_storage = s2_storage
+                        if rem_min_after_handoff <= 0.25:
+                            skipped_reason = "time_exhausted"
+                        else:
+                            escalated = True
+                            s2_dir = cell / "stage2"
+                            s2_res = _run_dsh_stage(
+                                stage_arm=s2_arm, config=config, task=task, tdir=tdir, turns=turns,
+                                sandbox_ws=s2_ws, sandbox_storage=s2_storage, stage_dir=s2_dir,
+                                profile=profile, providers_patch=providers_patch, permission_mode=permission_mode,
+                                pricing=pricing, budget_cap_usd=rem_usd, timeout_min=rem_min_after_handoff,
+                                turn1_prefix=prefix_txt,
+                            )
+                            final_ws = s2_ws
+                            final_outcome = s2_res["outcome"]
+                            final_storage = s2_storage
 
             stage_dirs = [s1_dir] + ([cell / "stage2"] if s2_res is not None else [])
             _merge_stage_usage(stage_dirs, cell / "usage.jsonl")
@@ -922,22 +1005,29 @@ def run_cell(
                 "rootSessionIds": root_ids,
                 "escalation": {
                     "strategy": arm_cfg.get("strategy"),
+                    "pairId": pair_id,
+                    "pairedMode": bool(pair_id and "D1" in (config.get("arms") or {}) and "D2" in (config.get("arms") or {})),
                     "stage1Arm": s1_arm,
                     "stage2Arm": s2_arm,
                     "stage1ReusedFrom": reused_from,
+                    "patchSha256": patch_sha,
                     "escalated": escalated,
                     "skippedReason": skipped_reason,
                     "stage1StopReason": s1_res["outcome"],
                     "stage1Outcome": s1_res["outcome"],
                     "escalationTrigger": trigger_reason,
                     "stage1CostUsd": s1_res["costUsd"],
+                    "stage1OverspendUsd": s1_res.get("overspendUsd", 0.0),
                     "stage1WallSeconds": s1_res["wallSeconds"],
                     "publicGatePass": bool(gate_res.get("pass")),
+                    "publicGateVerdict": gate_res.get("verdict"),
                     "publicGateReasons": gate_res.get("reasons") or [],
                     "publicGateWallSeconds": gate_res.get("wallSeconds") or 0.0,
+                    "archivalWallSeconds": archival_wall_s,
                     "handoffWallSeconds": handoff_wall_s,
                     "stage2Outcome": s2_res["outcome"] if s2_res else None,
                     "stage2CostUsd": s2_res["costUsd"] if s2_res else 0.0,
+                    "stage2OverspendUsd": s2_res.get("overspendUsd", 0.0) if s2_res else 0.0,
                     "stage2WallSeconds": s2_res["wallSeconds"] if s2_res else 0.0,
                 },
             })
@@ -958,7 +1048,7 @@ def run_cell(
 
 
 def _total_recorded_usd(results_dir: Path) -> float:
-    """Sum `cost.usd` across all existing `record.json` files under `results_dir`."""
+    """Sum actual campaign cash spend across `record.json`, deduplicating shared paired Stage 1."""
     if not results_dir.is_dir():
         return 0.0
     total = 0.0
@@ -969,7 +1059,12 @@ def _total_recorded_usd(results_dir: Path) -> float:
             continue
         usd = (rec.get("cost") or {}).get("usd")
         if isinstance(usd, (int, float)):
-            total += float(usd)
+            esc = rec.get("escalation") or {}
+            if esc.get("stage1ReusedFrom"):
+                s1_usd = float(esc.get("stage1CostUsd") or 0.0)
+                total += max(0.0, float(usd) - s1_usd)
+            else:
+                total += float(usd)
     return round(total, 6)
 
 
@@ -1114,12 +1209,15 @@ def run_campaign(
                             actual_run_idx = next_idx
                         elif (results_dir / tid / arm / f"run-{r}").exists() or next_idx > r:
                             actual_run_idx = max(r, next_idx)
+                    cell_budget_override: float | None = None
                     if total_cap > 0:
                         spent = _total_recorded_usd(results_dir)
-                        if spent >= total_cap:
+                        rem_campaign = round(total_cap - spent, 6)
+                        if rem_campaign <= 0.05:
                             log(f"TOTAL BUDGET EXCEEDED (${spent:.4f} >= ${total_cap:.2f}): stopping campaign")
                             stop_campaign = True
                             break
+                        cell_budget_override = rem_campaign
                 records.append(run_cell(
                     tid, arm, actual_run_idx,
                     campaign=campaign,
@@ -1129,6 +1227,8 @@ def run_campaign(
                     dry_run=dry_run,
                     keep_workspace=keep_workspace,
                     config_path=config_path,
+                    pair_id=f"{tid}__rep-{r}",
+                    budget_cap_override=None if dry_run else cell_budget_override,
                 ))
             if stop_campaign:
                 break

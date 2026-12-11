@@ -274,6 +274,8 @@ def build_report(
                     "pluginVersion": pv,
                     "failureReasons": "; ".join((r.get("verify") or {}).get("reasons") or []),
                     "reusedFrom": reused_from,
+                    "stage1ReusedFrom": (r.get("escalation") or {}).get("stage1ReusedFrom") or "",
+                    "stage1CostUsd": (r.get("escalation") or {}).get("stage1CostUsd"),
                 })
             judged = [r for r in valid_recs if r["pass"] is not None]
             cf_vals = [r["pluginCounterfactual"]["plannerOnlyUsd"] for r in valid_recs if r.get("pluginCounterfactual")]
@@ -340,7 +342,12 @@ def build_report(
     secret_runs = sum(summary[a]["secretLeakRuns"] for a in arms) + (
         sum(extension_summary[a]["secretLeakRuns"] for a in arms) if extension_summary else 0
     )
+    actual_spend_usd = round(sum(
+        max(0.0, float(r.get("usd") or 0.0) - (float(r.get("stage1CostUsd") or 0.0) if r.get("stage1ReusedFrom") else 0.0))
+        for r in rows if not r.get("reusedFrom")
+    ), 6)
     report = {"generatedAt": now_iso(), "runsPerCell": runs_per_cell, "provenance": provenance,
+              "actualCampaignSpendUsd": actual_spend_usd,
               "summary": summary, "extensionSummary": extension_summary, "perTask": per_task,
               "modesExercisedInArmC": sorted(modes_c), "missingCells": missing}
 
@@ -394,6 +401,7 @@ def build_report(
         for arm in esc_arms:
             s = summary[arm]
             lines.append(f"| {arm} | {s['escalatedRuns']}/{s['escalationTotalRuns']} | {_fmt(s.get('escalationRate'), pct=True)} | {s['rescuedRuns']} | {s['publicGateFalsePassRuns']} | {s['regressedByEscalationRuns']} |")
+        lines.append(f"\nActual campaign cash spend (deduplicated across paired Stage 1): `${actual_spend_usd:.2f}`")
     lines += ["", f"Saving of C vs A (total cost): {_fmt(summary.get('savingCvsA'), pct=True)}",
               f"Frontier steps saved C vs A: {_fmt(summary.get('frontierStepsSavedCvsA'), pct=True)}",
               f"Modes exercised in Arm C: {', '.join(report['modesExercisedInArmC']) or 'none recorded'}"]

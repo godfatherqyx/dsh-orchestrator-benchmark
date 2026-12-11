@@ -232,7 +232,13 @@ def _select_public_suites(task: dict) -> list[dict]:
         cmd = str(suite.get("cmd") or "")
         if sid in ("acceptance", "upstream-tests"):
             continue
-        if any(rel in cmd for rel in hidden_rels) or "bench_acceptance" in cmd:
+        # Only exclude suites that actually run hidden files (not --ignore=... exclusions).
+        runs_hidden = False
+        for rel in hidden_rels:
+            if rel in cmd and f"--ignore={rel}" not in cmd and f"--ignore={Path(rel).parent}" not in cmd:
+                runs_hidden = True
+                break
+        if runs_hidden:
             continue
         selected.append(dict(suite))
     return selected
@@ -245,6 +251,7 @@ def run_public_gate(
     golden: Path | None = None,
     *,
     config: dict | None = None,
+    total_deadline: float | None = None,
 ) -> dict:
     """Run only runtime-visible public checks on a clean scratch copy of `workspace`."""
     config = config or load_suite_config()
@@ -255,15 +262,20 @@ def run_public_gate(
     workspace = workspace.resolve()
     outdir.mkdir(parents=True, exist_ok=True)
     esc = config.get("escalation") or {}
-    timeout_s = float(esc.get("publicGateTimeoutMinutes") or 10) * 60
+    gate_timeout_s = float(esc.get("publicGateTimeoutMinutes") or 10) * 60
 
     t0 = time.monotonic()
+    gate_deadline = t0 + gate_timeout_s
+    effective_deadline = min(gate_deadline, total_deadline) if total_deadline is not None else gate_deadline
+
     changes = changed_files(golden, workspace)
     change_counts = {k: len(v) for k, v in changes.items()}
     write_json(outdir / "changes.json", changes)
+    (outdir / "agent.patch").write_text(unified_diff(golden, workspace, changes), encoding="utf-8")
     if sum(change_counts.values()) == 0:
         res = {
             "task": task["id"],
+            "verdict": "fail",
             "pass": False,
             "reasons": ["no workspace changes"],
             "suites": [],
@@ -275,47 +287,84 @@ def run_public_gate(
         return res
 
     public_suites = _select_public_suites(task)
+    if not public_suites:
+        res = {
+            "task": task["id"],
+            "verdict": "indeterminate",
+            "pass": False,
+            "reasons": ["no public suites configured"],
+            "suites": [],
+            "changes": change_counts,
+            "wallSeconds": round(time.monotonic() - t0, 1),
+            "checkedAt": now_iso(),
+        }
+        write_json(outdir / "public-gate.json", res)
+        return res
+
     tmp_root = Path(tempfile.mkdtemp(prefix=f"bench-gate-{task['id']}-"))
     scratch = tmp_root / "ws"
     suites_meta = []
     reasons = []
+    indeterminate = False
     try:
         copy_tree(workspace, scratch)
         _restore_protected(golden, scratch, task.get("protectedPaths", []))
         env = {k: v for k, v in task.get("setup", {}).get("env", {}).items()}
         env["TASK_DIR"] = str(tdir)
         for suite in public_suites:
+            rem_s = effective_deadline - time.monotonic()
+            if rem_s <= 0:
+                indeterminate = True
+                reasons.append("public gate time budget exhausted")
+                break
             sid = suite["id"]
             result_file = outdir / f"gate-{sid}.result"
             if result_file.exists():
                 result_file.unlink()
             suite_env = {**env, **suite.get("env", {}), "RESULT_FILE": str(result_file), "WORKSPACE": str(scratch)}
+            suite_cap_s = min(float(suite.get("timeoutSeconds", gate_timeout_s)), rem_s)
             st0 = time.monotonic()
-            proc = run(suite["cmd"], cwd=scratch, env=suite_env, shell=True, timeout=suite.get("timeoutSeconds", timeout_s))
+            proc = run(suite["cmd"], cwd=scratch, env=suite_env, shell=True, timeout=suite_cap_s)
             (outdir / f"gate-{sid}.log").write_text(proc.stdout or "", encoding="utf-8")
             parsed_fail = 0
-            if suite.get("kind"):
-                try:
-                    parsed = parse_suite(suite["kind"], sid, proc.stdout or "", proc.returncode, result_file, scratch)
-                    parsed_fail = sum(1 for v in parsed.values() if v == FAIL)
-                except Exception:
-                    parsed_fail = 0
-            ok = proc.returncode == 0 and parsed_fail == 0
+            parse_err: str | None = None
+            kind = suite.get("kind")
+            if kind:
+                if "$RESULT_FILE" in str(suite.get("cmd") or "") and not result_file.is_file():
+                    parse_err = "missing result file"
+                else:
+                    try:
+                        parsed = parse_suite(kind, sid, proc.stdout or "", proc.returncode, result_file, scratch)
+                        if not parsed and kind in ("jest", "junit", "ava", "tap"):
+                            parse_err = "empty parsed test results"
+                        else:
+                            parsed_fail = sum(1 for v in parsed.values() if v == FAIL)
+                    except Exception as exc:  # noqa: BLE001
+                        parse_err = f"parse error: {exc}"
+            timed_out = (proc.returncode == 124) or ((time.monotonic() - effective_deadline) > 0 and proc.returncode != 0)
+            ok = (proc.returncode == 0) and (parsed_fail == 0) and (parse_err is None)
+            if timed_out or parse_err:
+                indeterminate = True
             suites_meta.append({
                 "id": sid,
                 "exitCode": proc.returncode,
                 "pass": ok,
                 "parsedFail": parsed_fail,
+                "parseError": parse_err,
+                "timedOut": timed_out,
                 "seconds": round(time.monotonic() - st0, 1),
             })
             if not ok:
-                reasons.append(f"public suite '{sid}' failed (exit={proc.returncode}, fail={parsed_fail})")
+                detail = parse_err or ("timeout" if timed_out else f"exit={proc.returncode}, fail={parsed_fail}")
+                reasons.append(f"public suite '{sid}' failed ({detail})")
     finally:
         remove_tree(tmp_root)
 
+    verdict = "pass" if not reasons else ("indeterminate" if indeterminate else "fail")
     res = {
         "task": task["id"],
-        "pass": not reasons,
+        "verdict": verdict,
+        "pass": verdict == "pass",
         "reasons": reasons,
         "suites": suites_meta,
         "changes": change_counts,

@@ -39,6 +39,10 @@
     {"id": "upstream-tests", "kind": "junit", "scoring": "secondary", "applyHidden": true,
      "cmd": ".venv/bin/python -m pytest -p no:cacheprovider -q -m 'not stress' --ignore=tests/bench_acceptance --junitxml=\"$RESULT_FILE\" tests"}
   ],
+  "publicGate": [
+    {"id": "original-tests", "kind": "junit",
+     "cmd": ".venv/bin/python -m pytest -p no:cacheprovider -q -m 'not stress' -W ignore::DeprecationWarning --ignore=tests/bench_acceptance --junitxml=\"$RESULT_FILE\" tests"}
+  ],
   "checks": [
     {"id": "docs", "cmd": ".venv/bin/python \"$TASK_DIR/checks/check_docs.py\""}
   ],

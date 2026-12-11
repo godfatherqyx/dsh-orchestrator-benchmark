@@ -939,6 +939,119 @@ class EscalationAndPublicGateTests(unittest.TestCase):
         self.assertEqual(rep["summary"]["D2"]["escalationRate"], 1.0)
         self.assertEqual(rep["summary"]["D2"]["p50WallSeconds"], 120.0)
 
+    def test_t09_public_gate_includes_original_tests_and_rejects_corrupt_results(self):
+        from unittest.mock import patch
+        from benchlib import common, verify as verify_mod
+        t09, _ = common.load_task("T09-click-param-name-deprecation")
+        selected = verify_mod._select_public_suites(t09)
+        self.assertEqual([s["id"] for s in selected], ["original-tests"])
+
+        golden = self.tmp / "g2"
+        ws = self.tmp / "w2"
+        (golden / "src").mkdir(parents=True)
+        (golden / "src" / "a.js").write_text("1", encoding="utf-8")
+        shutil.copytree(golden, ws)
+        (ws / "src" / "a.js").write_text("2", encoding="utf-8")
+
+        task_corrupt = {
+            "id": "T-CORRUPT",
+            "suites": [{"id": "jest", "kind": "jest", "cmd": "echo '{not-json' > \"$RESULT_FILE\""}],
+        }
+        with (
+            patch.object(verify_mod, "load_task", return_value=(task_corrupt, self.tmp)),
+            patch.object(verify_mod, "load_suite_config", return_value={"escalation": {"publicGateTimeoutMinutes": 1}}),
+        ):
+            res = verify_mod.run_public_gate("T-CORRUPT", ws, self.tmp / "gate-corrupt", golden=golden)
+        self.assertFalse(res["pass"])
+        self.assertEqual(res["verdict"], "indeterminate")
+
+    def test_cumulative_gate_deadline_across_four_suites(self):
+        from unittest.mock import patch
+        from benchlib import verify as verify_mod
+        golden = self.tmp / "g3"
+        ws = self.tmp / "w3"
+        golden.mkdir()
+        (golden / "a.txt").write_text("1", encoding="utf-8")
+        shutil.copytree(golden, ws)
+        (ws / "a.txt").write_text("2", encoding="utf-8")
+
+        task_4 = {
+            "id": "T-4SUITES",
+            "suites": [{"id": f"s{i}", "cmd": "true", "timeoutSeconds": 600} for i in range(4)],
+        }
+        seen_timeouts = []
+        fake_now = [1000.0]
+
+        def fake_monotonic():
+            return fake_now[0]
+
+        def fake_run(cmd, cwd=None, env=None, shell=False, timeout=None):
+            seen_timeouts.append(round(timeout, 1))
+            fake_now[0] += 250.0  # each suite consumes 250s out of 600s cumulative gate budget
+            return type("P", (), {"returncode": 0, "stdout": ""})()
+
+        with (
+            patch.object(verify_mod, "load_task", return_value=(task_4, self.tmp)),
+            patch.object(verify_mod, "load_suite_config", return_value={"escalation": {"publicGateTimeoutMinutes": 10}}),
+            patch.object(verify_mod.time, "monotonic", side_effect=fake_monotonic),
+            patch.object(verify_mod, "run", side_effect=fake_run),
+        ):
+            res = verify_mod.run_public_gate("T-4SUITES", ws, self.tmp / "gate-4", golden=golden)
+        self.assertEqual(seen_timeouts, [600.0, 350.0, 100.0])
+        self.assertFalse(res["pass"])
+        self.assertEqual(res["verdict"], "indeterminate")
+
+    def test_paired_d2_refuses_incomplete_d1_and_deduplicates_actual_spend(self):
+        from benchlib import common, driver as driver_mod
+        res_dir = self.tmp / "results-pair"
+        d1_cell = res_dir / "T03-commander-parse-state" / "D1" / "run-1"
+        d1_cell.mkdir(parents=True)
+        common.write_json(d1_cell / "meta.json", {
+            "task": "T03-commander-parse-state",
+            "arm": "D1",
+            "run": 1,
+            "status": "running",
+            "escalation": {"pairId": "T03-commander-parse-state__rep-1"},
+        })
+        cfg = {"arms": {"D1": {"strategy": "escalate_clean"}, "D2": {"strategy": "escalate_patch"}}}
+        with self.assertRaises(common.BenchError):
+            driver_mod._try_reuse_paired_stage1(
+                arm="D2",
+                config=cfg,
+                results_dir=res_dir,
+                task_id="T03-commander-parse-state",
+                pair_id="T03-commander-parse-state__rep-1",
+                cell=res_dir / "T03-commander-parse-state" / "D2" / "run-1",
+                s1_ws_dst=self.tmp / "s1ws",
+            )
+
+        # Verify actual spend ledger deduplicates shared Stage 1
+        d1_rec = {"cost": {"usd": 1.50}, "escalation": {"stage1CostUsd": 0.40}}
+        d2_rec = {"cost": {"usd": 1.20}, "escalation": {"stage1CostUsd": 0.40, "stage1ReusedFrom": "D1/run-1"}}
+        common.write_json(d1_cell / "record.json", d1_rec)
+        d2_cell = res_dir / "T03-commander-parse-state" / "D2" / "run-1"
+        d2_cell.mkdir(parents=True)
+        common.write_json(d2_cell / "record.json", d2_rec)
+        self.assertEqual(driver_mod._total_recorded_usd(res_dir), 2.30)
+
+    def test_handoff_prefix_symmetry_for_d1_and_d2(self):
+        from benchlib import driver as driver_mod
+        g = self.tmp / "g_sym"
+        w = self.tmp / "w_sym"
+        g.mkdir()
+        (g / "a.js").write_text("a = 1\n", encoding="utf-8")
+        shutil.copytree(g, w)
+        (w / "a.js").write_text("a = 2\n", encoding="utf-8")
+        gate = {"verdict": "fail", "reasons": ["public suite 'jest' failed (exit=1, fail=2)"], "suites": [{"id": "jest", "pass": False, "exitCode": 1}]}
+        p_d1 = driver_mod._build_escalation_handoff_prefix(g, w, gate, "timeout", include_patch=False)
+        p_d2 = driver_mod._build_escalation_handoff_prefix(g, w, gate, "timeout", include_patch=True)
+        self.assertIn("stop reason: timeout", p_d1)
+        self.assertIn("public suite 'jest' failed", p_d1)
+        self.assertNotIn("```diff", p_d1)
+        self.assertIn("stop reason: timeout", p_d2)
+        self.assertIn("public suite 'jest' failed", p_d2)
+        self.assertIn("```diff", p_d2)
+
 
 if __name__ == "__main__":
     unittest.main()
