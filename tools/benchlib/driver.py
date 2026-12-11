@@ -472,6 +472,61 @@ def _stage_cost_usd(stage_dir: Path, pricing: dict, root_ids: list[str] | None) 
     return float(price_steps(steps, pricing, strict=False).get("usd") or 0.0)
 
 
+def _escalation_trigger_reason(s1_outcome: str, gate_res: dict) -> str:
+    if s1_outcome == "harness_error":
+        return "stage1_harness_error"
+    if gate_res.get("pass"):
+        return "none"
+    reasons = gate_res.get("reasons") or []
+    if any("no workspace changes" in str(r) for r in reasons):
+        return "no_changes"
+    if reasons:
+        return "public_gate_failed"
+    return "public_gate_error"
+
+
+def _try_reuse_paired_stage1(
+    *,
+    arm: str,
+    results_dir: Path,
+    task_id: str,
+    run_idx: int,
+    cell: Path,
+    s1_ws_dst: Path,
+) -> dict | None:
+    """When running D2 alongside D1, reuse D1's exact Stage-1 snapshot & public gate for paired ablation."""
+    if arm != "D2" or not results_dir:
+        return None
+    d1_cell = results_dir / task_id / "D1" / f"run-{run_idx}"
+    d1_meta_path = d1_cell / "meta.json"
+    d1_ws = d1_cell / "stage1-workspace"
+    d1_gate = d1_cell / "public-gate" / "public-gate.json"
+    if not (d1_meta_path.is_file() and d1_ws.is_dir() and d1_gate.is_file()):
+        return None
+    d1_meta = load_json(d1_meta_path)
+    d1_esc = d1_meta.get("escalation") or {}
+    if d1_esc.get("stage1Outcome") == "harness_error":
+        return None
+    copy_tree(d1_ws, s1_ws_dst)
+    if (d1_cell / "stage1").is_dir():
+        copy_tree(d1_cell / "stage1", cell / "stage1")
+    copy_tree(d1_cell / "public-gate", cell / "public-gate")
+    if (d1_cell / "stage1-verify").is_dir():
+        copy_tree(d1_cell / "stage1-verify", cell / "stage1-verify")
+    gate_res = load_json(d1_gate)
+    s1_res = {
+        "outcome": d1_esc.get("stage1Outcome", "completed"),
+        "harnessError": None,
+        "sessionId": (d1_meta.get("rootSessionIds") or [None])[0],
+        "turnsCompleted": d1_meta.get("turnsCompleted", 0),
+        "turnWallSeconds": d1_meta.get("turnWallSeconds", []),
+        "exitCode": d1_meta.get("exitCode", 0),
+        "wallSeconds": float(d1_esc.get("stage1WallSeconds") or 0.0),
+        "costUsd": float(d1_esc.get("stage1CostUsd") or 0.0),
+    }
+    return {"s1_res": s1_res, "gate_res": gate_res, "reused_from": f"D1/run-{run_idx}"}
+
+
 def _merge_stage_usage(stage_dirs: list[Path], out_usage: Path) -> None:
     lines: list[str] = []
     for idx, sdir in enumerate(stage_dirs, 1):
@@ -778,37 +833,55 @@ def run_cell(
 
             s1_ws = sandbox_root / "stage1-workspace"
             s1_storage = sandbox_root / "stage1-storage"
-            copy_tree(golden, s1_ws)
             s1_dir = cell / "stage1"
-            s1_res = _run_dsh_stage(
-                stage_arm=s1_arm, config=config, task=task, tdir=tdir, turns=turns,
-                sandbox_ws=s1_ws, sandbox_storage=s1_storage, stage_dir=s1_dir,
-                profile=profile, providers_patch=providers_patch, permission_mode=permission_mode,
-                pricing=pricing, budget_cap_usd=s1_cap_usd, timeout_min=s1_cap_min,
+            reused = _try_reuse_paired_stage1(
+                arm=arm, results_dir=results_dir, task_id=task["id"], run_idx=run_idx, cell=cell, s1_ws_dst=s1_ws,
             )
+            reused_from = reused["reused_from"] if reused else None
+            if reused:
+                s1_res = reused["s1_res"]
+                gate_res = reused["gate_res"]
+                if (s1_dir / "plugin-storage").is_dir():
+                    shutil.copytree(s1_dir / "plugin-storage", s1_storage, dirs_exist_ok=True)
+                prior_elapsed_s = float(s1_res["wallSeconds"]) + float(gate_res.get("wallSeconds") or 0.0)
+            else:
+                copy_tree(golden, s1_ws)
+                s1_res = _run_dsh_stage(
+                    stage_arm=s1_arm, config=config, task=task, tdir=tdir, turns=turns,
+                    sandbox_ws=s1_ws, sandbox_storage=s1_storage, stage_dir=s1_dir,
+                    profile=profile, providers_patch=providers_patch, permission_mode=permission_mode,
+                    pricing=pricing, budget_cap_usd=s1_cap_usd, timeout_min=s1_cap_min,
+                )
+                gate_res = {"pass": False, "reasons": ["stage1 harness_error"], "wallSeconds": 0.0, "suites": []}
+                if s1_res["outcome"] != "harness_error":
+                    gate_res = run_public_gate(task["id"], s1_ws, cell / "public-gate", golden=golden, config=config)
+                    if arm == "D1" and "D2" in (config.get("arms") or {}):
+                        copy_tree(s1_ws, cell / "stage1-workspace")
+                prior_elapsed_s = time.monotonic() - t0
 
             escalated = False
             skipped_reason: str | None = None
-            gate_res: dict = {"pass": False, "reasons": ["stage1 harness_error"], "wallSeconds": 0.0, "suites": []}
+            handoff_wall_s = 0.0
             s2_res: dict | None = None
             final_ws = s1_ws
             final_outcome = s1_res["outcome"]
             final_storage = s1_storage
+            trigger_reason = _escalation_trigger_reason(s1_res["outcome"], gate_res)
 
             if s1_res["outcome"] != "harness_error":
-                gate_res = run_public_gate(task["id"], s1_ws, cell / "public-gate", golden=golden, config=config)
-                if s1_res["outcome"] == "completed" and gate_res.get("pass"):
+                # First-to-stop rule: even if Stage 1 hit timeout or $1 cap, deliver without escalating if public gate passes.
+                if gate_res.get("pass"):
                     final_outcome = "completed"
                 else:
                     rem_usd = round(budget_usd - s1_res["costUsd"], 6)
-                    elapsed_min = (time.monotonic() - t0) / 60.0
-                    rem_min = round(timeout_min - elapsed_min, 3)
+                    rem_min = round(timeout_min - (prior_elapsed_s / 60.0), 3)
                     if rem_usd <= 0.05:
                         skipped_reason = "budget_exhausted"
                     elif rem_min <= 0.5:
                         skipped_reason = "time_exhausted"
                     else:
                         escalated = True
+                        ht0 = time.monotonic()
                         s2_ws = sandbox_root / "stage2-workspace"
                         s2_storage = sandbox_root / "stage2-storage"
                         prefix_txt = ""
@@ -817,12 +890,14 @@ def run_cell(
                             prefix_txt = _build_escalation_handoff_prefix(golden, s1_ws, gate_res, s1_res["outcome"])
                         else:
                             copy_tree(golden, s2_ws)
+                        handoff_wall_s = round(time.monotonic() - ht0, 2)
+                        rem_min_after_handoff = round(rem_min - (handoff_wall_s / 60.0), 3)
                         s2_dir = cell / "stage2"
                         s2_res = _run_dsh_stage(
                             stage_arm=s2_arm, config=config, task=task, tdir=tdir, turns=turns,
                             sandbox_ws=s2_ws, sandbox_storage=s2_storage, stage_dir=s2_dir,
                             profile=profile, providers_patch=providers_patch, permission_mode=permission_mode,
-                            pricing=pricing, budget_cap_usd=rem_usd, timeout_min=rem_min,
+                            pricing=pricing, budget_cap_usd=rem_usd, timeout_min=max(0.25, rem_min_after_handoff),
                             turn1_prefix=prefix_txt,
                         )
                         final_ws = s2_ws
@@ -834,12 +909,13 @@ def run_cell(
             if final_storage.is_dir():
                 shutil.copytree(final_storage, cell / "plugin-storage", dirs_exist_ok=True)
             root_ids = [r["sessionId"] for r in ([s1_res] + ([s2_res] if s2_res else [])) if r.get("sessionId")]
+            total_wall_s = round(prior_elapsed_s + handoff_wall_s + (s2_res["wallSeconds"] if s2_res else 0.0), 1)
             meta = load_json(cell / "meta.json")
             meta.update({
                 "status": "finished",
                 "outcome": final_outcome,
                 "finishedAt": now_iso(),
-                "wallSeconds": round(time.monotonic() - t0, 1),
+                "wallSeconds": total_wall_s,
                 "turnsCompleted": (s2_res or s1_res)["turnsCompleted"],
                 "turnWallSeconds": (s2_res or s1_res)["turnWallSeconds"],
                 "exitCode": (s2_res or s1_res)["exitCode"],
@@ -848,14 +924,18 @@ def run_cell(
                     "strategy": arm_cfg.get("strategy"),
                     "stage1Arm": s1_arm,
                     "stage2Arm": s2_arm,
+                    "stage1ReusedFrom": reused_from,
                     "escalated": escalated,
                     "skippedReason": skipped_reason,
+                    "stage1StopReason": s1_res["outcome"],
                     "stage1Outcome": s1_res["outcome"],
+                    "escalationTrigger": trigger_reason,
                     "stage1CostUsd": s1_res["costUsd"],
                     "stage1WallSeconds": s1_res["wallSeconds"],
                     "publicGatePass": bool(gate_res.get("pass")),
                     "publicGateReasons": gate_res.get("reasons") or [],
                     "publicGateWallSeconds": gate_res.get("wallSeconds") or 0.0,
+                    "handoffWallSeconds": handoff_wall_s,
                     "stage2Outcome": s2_res["outcome"] if s2_res else None,
                     "stage2CostUsd": s2_res["costUsd"] if s2_res else 0.0,
                     "stage2WallSeconds": s2_res["wallSeconds"] if s2_res else 0.0,
@@ -867,7 +947,7 @@ def run_cell(
             write_json(cell / "meta.json", meta)
             if final_outcome != "harness_error":
                 verify(task["id"], final_ws, cell / "verify")
-                if escalated and s1_res["outcome"] != "harness_error":
+                if escalated and s1_res["outcome"] != "harness_error" and not (cell / "stage1-verify" / "result.json").is_file():
                     verify(task["id"], s1_ws, cell / "stage1-verify")
 
         if keep_workspace:
@@ -1015,6 +1095,9 @@ def run_campaign(
         for tid in t_order:
             a_order = list(arms)
             rng.shuffle(a_order)
+            if "D1" in a_order and "D2" in a_order and a_order.index("D2") < a_order.index("D1"):
+                i1, i2 = a_order.index("D1"), a_order.index("D2")
+                a_order[i1], a_order[i2] = a_order[i2], a_order[i1]
             for arm in a_order:
                 actual_run_idx = r
                 if not dry_run:
