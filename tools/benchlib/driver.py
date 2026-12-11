@@ -488,7 +488,7 @@ def _escalation_trigger_reason(s1_outcome: str, gate_res: dict) -> str:
 def _try_reuse_paired_stage1(
     *,
     arm: str,
-    config: dict,
+    paired_mode: bool,
     results_dir: Path,
     task_id: str,
     pair_id: str | None,
@@ -496,8 +496,7 @@ def _try_reuse_paired_stage1(
     s1_ws_dst: Path,
 ) -> dict | None:
     """When running D2 in paired mode, require D1's atomic stage1-ready.json matching pairId & patchSha256."""
-    arms_cfg = config.get("arms") or {}
-    if arm != "D2" or not pair_id or "D1" not in arms_cfg:
+    if arm != "D2" or not paired_mode or not pair_id:
         return None
     d1_root = results_dir / task_id / "D1"
     if not d1_root.is_dir():
@@ -772,6 +771,7 @@ def run_cell(
     keep_workspace: bool = False,
     config_path: Path | None = None,
     pair_id: str | None = None,
+    paired_mode: bool = False,
     budget_cap_override: float | None = None,
 ) -> dict:
     """Execute one (task, arm, run) cell end-to-end via headless DSH CLI in an external sandbox."""
@@ -885,7 +885,7 @@ def run_cell(
             s1_storage = sandbox_root / "stage1-storage"
             s1_dir = cell / "stage1"
             reused = _try_reuse_paired_stage1(
-                arm=arm, config=config, results_dir=results_dir, task_id=task["id"],
+                arm=arm, paired_mode=paired_mode, results_dir=results_dir, task_id=task["id"],
                 pair_id=pair_id, cell=cell, s1_ws_dst=s1_ws,
             )
             reused_from = reused["reused_from"] if reused else None
@@ -1006,7 +1006,7 @@ def run_cell(
                 "escalation": {
                     "strategy": arm_cfg.get("strategy"),
                     "pairId": pair_id,
-                    "pairedMode": bool(pair_id and "D1" in (config.get("arms") or {}) and "D2" in (config.get("arms") or {})),
+                    "pairedMode": bool(paired_mode),
                     "stage1Arm": s1_arm,
                     "stage2Arm": s2_arm,
                     "stage1ReusedFrom": reused_from,
@@ -1228,6 +1228,7 @@ def run_campaign(
                     keep_workspace=keep_workspace,
                     config_path=config_path,
                     pair_id=f"{tid}__rep-{r}",
+                    paired_mode=("D1" in arms and "D2" in arms),
                     budget_cap_override=None if dry_run else cell_budget_override,
                 ))
             if stop_campaign:

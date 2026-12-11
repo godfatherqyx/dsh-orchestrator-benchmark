@@ -1017,7 +1017,7 @@ class EscalationAndPublicGateTests(unittest.TestCase):
         with self.assertRaises(common.BenchError):
             driver_mod._try_reuse_paired_stage1(
                 arm="D2",
-                config=cfg,
+                paired_mode=True,
                 results_dir=res_dir,
                 task_id="T03-commander-parse-state",
                 pair_id="T03-commander-parse-state__rep-1",
